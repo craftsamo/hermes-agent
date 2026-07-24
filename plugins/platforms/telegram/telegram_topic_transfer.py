@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Awaitable, Callable, Optional
 
-from gateway.platforms.base import coerce_plaintext_gateway_command, resolve_channel_prompt
+from gateway.platforms.base import coerce_plaintext_gateway_command, resolve_channel_prompt, resolve_channel_skills
 from gateway.platforms.event import MessageEvent
 from gateway.session_identity import replace_source
 
@@ -71,11 +71,25 @@ def apply_topic_recovery_with_inputs(adapter: Any, event: MessageEvent, recover:
         apply_topic_prompt_inputs(adapter, event)
 
 
+def dm_auto_skills(config_extra: dict, chat_type: Optional[str], chat_id: str, topic_skill: Any) -> Any:
+    """Skills to preload for a Telegram message: a DM's chat-wide ``channel_skill_bindings`` first, then the
+    topic's own ``skill`` (deduplicated). Anything but a DM, or a DM with no binding, keeps ``topic_skill``."""
+    if chat_type != "dm":
+        return topic_skill
+    chat_skills = resolve_channel_skills(config_extra, chat_id)
+    if not chat_skills:
+        return topic_skill
+    skills = list(chat_skills)
+    if topic_skill and topic_skill not in skills:
+        skills.append(topic_skill)
+    return skills
+
+
 def apply_topic_prompt_inputs(adapter: Any, event: MessageEvent) -> None:
     """Give an event moved into a topic (recovery or auto transfer) that topic's name, skill and channel prompt."""
     source = event.source
     chat_id = str(source.chat_id)
     topic = adapter._get_dm_topic_info(chat_id, source.thread_id) or {}
     event.source = replace_source(source, chat_topic=topic.get("name"))
-    event.auto_skill = topic.get("skill")
+    event.auto_skill = dm_auto_skills(adapter.config.extra, source.chat_type, chat_id, topic.get("skill"))
     event.channel_prompt = resolve_channel_prompt(adapter.config.extra, source.thread_id, chat_id)
