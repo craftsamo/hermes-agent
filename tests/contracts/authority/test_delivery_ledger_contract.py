@@ -96,7 +96,7 @@ def test_recoverable_sweep_claims_dead_owners_rows(backend, scope_a, clock):
     claimed = {c.obligation_id: c for c in coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD)}
     assert set(claimed) == {"o-plain", "o-failed"}
     assert claimed["o-plain"] == ClaimedObligation(obligation_id="o-plain", session_key="sk-o-plain", platform="telegram", chat_id="42", thread_id=None,
-                                                   content="reply", profile="default", attempts=1, needs_marker=False)
+                                                   content="reply", profile="default", attempts=1, needs_marker=False, created_at=NOW)
     assert (claimed["o-failed"].needs_marker, claimed["o-failed"].marker, claimed["o-failed"].attempts) == (True, None, 1)
     assert coord.list_obligation_owners() == frozenset({RecordedOwner(22, 222)})
     # The claimed rows are attempting under the sweeper now: a second sweep by another process sees a live owner.
