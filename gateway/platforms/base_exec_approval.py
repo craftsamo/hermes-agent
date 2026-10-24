@@ -4,7 +4,8 @@ The button card (``BasePlatformAdapter._format_exec_approval``) and the plain-te
 ``/approve`` fallback (``gateway.run._format_exec_approval_fallback``) must tell the user
 the same three things: what Hermes wants to run, why it was flagged, and that silence means
 the command does NOT run once ``approvals.timeout`` elapses. Keeping the text here means one
-edit changes every platform; adapters only wrap these strings in their own markup.
+edit changes every platform; adapters only wrap these strings in their own markup. How much of
+the reason a card shows (``ea_reason_budget``) is decided here too.
 
 The ``EA_*`` / ``APPROVAL_TIMED_OUT_NOTICE`` module constants are the English source of truth
 (catalog keys ``gateway.exec_approval.*``); anything that renders the prompt calls the sibling
@@ -124,19 +125,36 @@ def exec_approval_cmd_budget(adapter: Any, description: str, smart_denied: bool)
     return max(0, adapter._EA_CARD_CAP - fixed)
 
 
+def _command_units(adapter: Any, command: str) -> int:
+    """Units the whole ``command`` takes on the card, after escaping, with the cut suffix."""
+    return adapter.message_len_fn(adapter._ea_escape(command)) + len("...")
+
+
+def ea_reason_budget(adapter: Any, command: str, smart_denied: bool) -> int:
+    """How much of the reason an adapter's card shows: at least its ``_EA_REASON_BUDGET`` (the floor
+    kept beside a long command), else all the room the command leaves. A plugin approval shows only a
+    short label as its command, so its reason gets nearly the whole card. The cut suffix rides outside
+    the budget, so it is taken off here: the command is never cut for it."""
+    room = adapter._exec_approval_cmd_budget("", smart_denied)
+    return max(adapter._EA_REASON_BUDGET, room - _command_units(adapter, command))
+
+
 def render_exec_approval(adapter: Any, command: str, description: str, smart_denied: bool,
                          full_command_shown: bool) -> tuple[str, bool]:
     """``(card text, truncated)`` for ``adapter``'s markup. A preview that cannot hold the whole command
     says so in the card: where the full command was sent just before it (``full_command_shown``), or
     that only Deny is offered because it could not be (#62359)."""
     if adapter._EA_REASON_BUDGET:
-        description = adapter._ea_fit(str(description or ""), adapter._EA_REASON_BUDGET)
+        description = adapter._ea_fit(
+            str(description or ""), ea_reason_budget(adapter, str(command or ""), smart_denied))
     key = "truncated_full_above" if full_command_shown else "truncated_deny_only"
     cut_notice = "\n\n" + adapter._ea_escape(t(f"gateway.exec_approval.{key}", total=len(command)))
     capped = bool(adapter._EA_CARD_CAP)
     if capped:  # the reason gives way first: the deadline line and the cut notice always stay on the card
-        room = adapter._exec_approval_cmd_budget("", smart_denied) - adapter.message_len_fn(cut_notice)
-        description = adapter._ea_fit(str(description or ""), max(0, room - _EA_MIN_PREVIEW - len("...")))
+        room0 = adapter._exec_approval_cmd_budget("", smart_denied)
+        # A command short enough to show whole needs no cut notice, so it only keeps its own room.
+        keep = min(_command_units(adapter, command), adapter.message_len_fn(cut_notice) + _EA_MIN_PREVIEW + len("..."))
+        description = adapter._ea_fit(str(description or ""), max(0, room0 - keep))
     # A ``` inside the shown preview would close a markdown fence early; a longer fence holds it, and its
     # extra backticks come out of the preview budget.
     base = adapter._exec_approval_cmd_budget(description, smart_denied)
