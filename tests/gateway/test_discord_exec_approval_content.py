@@ -68,6 +68,34 @@ async def test_exec_approval_content_stays_within_discord_cap_for_long_reason():
 
 
 @pytest.mark.asyncio
+async def test_short_command_leaves_the_reason_the_rest_of_the_content():
+    """Past the 300-char floor, a reason beside a short command takes the room the command leaves."""
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
+    sent = _capture_channel(adapter)
+    command, reason = "<github_change> (plugin approval rule)", "r" * 1500
+
+    await adapter.send_exec_approval(chat_id="555", command=command, session_key="discord:555", description=reason)
+
+    assert len(sent["content"]) <= adapter.MAX_MESSAGE_LENGTH
+    assert command in sent["content"] and reason in sent["content"]
+
+
+def test_a_backtick_run_keeps_a_short_command_whole_beside_a_long_reason():
+    """The wider fence a backtick run needs belongs to the command's room: a long reason never takes it,
+    so the card does not cut a command it could show whole (which would leave the prompt Deny-only)."""
+    from gateway.platforms.base_exec_approval import render_exec_approval
+
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
+    adapter._approval_mention_content = lambda: ""
+    command = "printf '%s' " + "`" * 40 + " done"
+    text, truncated = render_exec_approval(adapter, command, "r" * 5000, False, True,
+                                           audience="Only the person who asked can answer.")
+
+    assert not truncated and command in text
+    assert len(text) <= adapter.MAX_MESSAGE_LENGTH
+
+
+@pytest.mark.asyncio
 async def test_exec_approval_view_honors_discord_timeout_with_request_id(monkeypatch):
     import hermes_cli.config
     monkeypatch.setattr(hermes_cli.config, "read_raw_config", lambda: {
