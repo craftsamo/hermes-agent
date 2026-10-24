@@ -67,12 +67,13 @@ def test_why_line_is_escaped_and_gives_way_inside_the_card_cap(name, cap, comman
     from gateway.platforms.base_exec_approval import render_exec_approval
 
     adapter = _adapter(name)
-    description = "world-writable permissions\n" + _WHY * 4  # longer than every adapter's reason budget
+    # Longer than every card: beside a short command the reason takes the room the command leaves.
+    description = "world-writable permissions\n" + _WHY * 20 + "\nTAIL-MARKER"
     text, _ = render_exec_approval(adapter, command, description, False, True)
     assert adapter.message_len_fn(text) <= cap
     assert "world-writable permissions" in text and "Asked because approvals are set to Manual" in text
     assert "it will NOT run" in text  # the deadline line survives the cut
-    assert _WHY * 4 not in text  # the reason budget cut the tail, not the flagged reason
+    assert "TAIL-MARKER" not in text  # the cut took the tail, not the flagged reason
     if name == "telegram":
         assert "<b>build*" not in text and "&lt;b&gt;build*" in text
 
@@ -117,12 +118,15 @@ def test_why_line_is_left_out_of_a_line_prompt_before_it_costs_approve():
 
 
 def test_command_echo_cannot_mask_a_clipped_policy_line():
-    from gateway.platforms.base_exec_approval import card_reason_with_why, with_why
+    from gateway.platforms.base_exec_approval import card_reason_with_why, ea_reason_budget, with_why
 
     adapter = _adapter("telegram")
-    adapter._EA_REASON_BUDGET = 300
-    reason = "x" * 295
+    room = adapter._exec_approval_cmd_budget("", False)
+    why_units = adapter.message_len_fn(adapter._ea_escape(with_why("", _WHY)))
+    reason = "x" * (room // 2 - 3 * why_units // 4)
     command = with_why(reason, _WHY)
+    budget = ea_reason_budget(adapter, command, False)
+    assert budget >= len(reason) > budget - why_units  # beside its own echo the reason fits, its why line does not
     assert card_reason_with_why(adapter, command, reason, _WHY, False) == reason
 
 
