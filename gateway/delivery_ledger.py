@@ -18,6 +18,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from gateway.dead_targets import classify_dead_error
@@ -45,6 +46,10 @@ RECONNECTED_MARKER = ("♻️ Recovered reply — the messaging platform reconne
 # of the markers above tells the truth here (no restart, no reconnect): the rate limit gets its own.
 FLOOD_MARKER = ("♻️ Recovered reply — the messaging platform's rate limit refused the original, so part of "
                 "it may already have arrived above:\n\n")
+# A recovered reply can land after newer replies in the same chat (an outage outlasting several turns,
+# or a restart hours later), so the marker is followed by when the reply was written: the reader can
+# tell which turn it answers and discard it when a newer reply already covered it.
+WRITTEN_AT_PREFIX = "🕒 Written "
 
 # Errors whose send contract proves the platform never saw the request: retried as soon as the adapter
 # is back, no backoff. Every other rejection is retried too (#91653: a 5xx or a transient parse error
@@ -88,6 +93,39 @@ def _raw_flood_wait(text: str) -> Optional[float]:
         return float(match.group(1))
     except (TypeError, ValueError):
         return None
+
+
+def written_at_label(created_at: Any) -> str:
+    """When a reply was written, in the gateway's configured timezone (server-local without one); "" when
+    unknown. Never raises: the label is optional and must not stop a redelivery batch."""
+    try:
+        stamp = float(created_at)
+        from hermes_time import get_timezone, safe_strftime
+        try:
+            tz = get_timezone()
+        except Exception:
+            tz = None
+        moment = datetime.fromtimestamp(stamp, tz) if tz is not None else datetime.fromtimestamp(stamp).astimezone()
+        return safe_strftime(moment, "%Y-%m-%d %H:%M %Z").strip()
+    except Exception:
+        return ""
+
+
+def recovery_prefix(marker: str, created_at: Any = None) -> str:
+    """``marker`` followed by the reply's written-at line (the bare marker when the time is unknown)."""
+    label = written_at_label(created_at)
+    return f"{marker}{WRITTEN_AT_PREFIX}{label}\n\n" if label else marker
+
+
+def strip_recovery_prefix(content: str) -> tuple:
+    """(reply body, carried a recovery marker?) — the inverse of ``recovery_prefix`` for any marker."""
+    for marker in (RECOVERED_MARKER, RECONNECTED_MARKER, FLOOD_MARKER):
+        if content.startswith(marker):
+            body = content[len(marker):]
+            if body.startswith(WRITTEN_AT_PREFIX) and "\n\n" in body:
+                body = body.split("\n\n", 1)[1]
+            return body, True
+    return content, False
 
 
 def is_reconnect_only(error: Any) -> bool:
@@ -292,14 +330,15 @@ def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:
     FLOOD_MARKER, a runtime reconnect replay RECONNECTED_MARKER, and a boot-recovered crash keeps the
     runner's restart marker default (no ``marker`` key). ``last_error`` is the row's pre-claim error,
     carried so a runtime claim that is released unsent goes back to ``failed`` with the same error and
-    keeps its retry eligibility. An adopted flood row carries ``adopted`` and its ``not_before``."""
+    keeps its retry eligibility. ``created_at`` rides along so the marker can say when the reply was
+    written. An adopted flood row carries ``adopted`` and its ``not_before``."""
     head = {"obligation_id": row.obligation_id, "session_key": row.session_key, "platform": row.platform,
             "chat_id": row.chat_id, "thread_id": row.thread_id, "content": row.content}
     if row.adopted:
         return {**head, "profile": row.profile, "attempts": row.attempts, "adopted": True,
                 "not_before": row.not_before}
     return {**head, "needs_marker": row.needs_marker, **({"marker": row.marker} if row.marker else {}),
-            "profile": row.profile, **({"runtime_recovery": True} if row.runtime_recovery else {}),
+            **({"created_at": row.created_at} if row.created_at is not None else {}), "profile": row.profile, **({"runtime_recovery": True} if row.runtime_recovery else {}),
             **({"last_error": row.last_error} if row.last_error else {}), "attempts": row.attempts}
 
 
