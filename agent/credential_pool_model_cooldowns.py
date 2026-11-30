@@ -146,17 +146,17 @@ class CredentialPoolModelCooldownMixin:
     ) -> bool:
         """Anthropic per-model 429s, and a Codex ChatGPT-account model entitlement 400: the
         account cannot use *model*, but the credential stays valid for every other model (#71970).
-        A spent account-wide plan window is not: it refuses every model (#149112)."""
+        A spent account-wide plan window is not: it refuses every model (#149112). A 429 naming a
+        family plan window (``seven_day_opus``) caps that model only, whichever provider relays it."""
         from agent.credential_pool import FAILURE_REASON_BILLING, FAILURE_REASON_BILLING_UNVERIFIED
 
         if not model or account_window_spent(error_context):
             return False
         if failure_reason in ("model_entitlement", FAILURE_REASON_USAGE_WINDOW):
             return True
-        return (
-            self.provider == "anthropic" and status_code == 429
-            and failure_reason not in (FAILURE_REASON_BILLING, FAILURE_REASON_BILLING_UNVERIFIED)
-        )
+        if status_code != 429 or failure_reason in (FAILURE_REASON_BILLING, FAILURE_REASON_BILLING_UNVERIFIED):
+            return False
+        return self.provider == "anthropic" or bool((error_context or {}).get("subscription_window"))
 
     def _cool_down_model(
         self, entry: PooledCredential, model: str, error_context: Optional[dict[str, Any]],
