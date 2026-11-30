@@ -2664,7 +2664,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     _EA_DEADLINE_PREFIX: str = "\n\n"  # separates the deadline line from the reason line
     _EA_CMD_BUDGET: int = 3000
     _EA_CARD_CAP: int = 0  # >0: the whole card must fit this cap, so the preview gets what the rest leaves
-    _EA_REASON_BUDGET: int = 0  # 0 = the reason is never truncated
+    _EA_REASON_BUDGET: int = 0  # the reason's floor beside a long command; 0 = never truncated
 
     @property
     def _EA_HEADER(self) -> str:
