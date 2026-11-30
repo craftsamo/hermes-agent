@@ -195,6 +195,27 @@ def dependency_homes() -> list[Path]:
     return homes
 
 
+def other_homes_linking(config: Path, target: Path) -> list[Path]:
+    """The ``config.yaml`` of every dependency home other than *config* that resolves to the file *target*.
+
+    Writing through *config*'s link changes the bytes each of these homes reads, edited or not, whether
+    the home links to *target* itself or through another home's link. A dangling or cyclic link
+    resolves nowhere.
+    """
+    own = config.parent.resolve() / config.name
+    linked = []
+    for home in dependency_homes():
+        other = home / "config.yaml"
+        if other.parent.resolve() / other.name == own:
+            continue
+        try:
+            if other.resolve(strict=True) == target:
+                linked.append(other)
+        except (OSError, RuntimeError):  # dangling (missing) or cyclic
+            continue
+    return linked
+
+
 def enabled_plugins_ordered(*, proposed_home=None, enabled=None, disabled=None,
                             installing: Path | None = None,
                             skip_invalid_secondary: bool = False) -> dict[Path, list[str]]:
