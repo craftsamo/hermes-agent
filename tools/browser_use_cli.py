@@ -31,13 +31,13 @@ from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_owner, harness_pid_file,
-    namespace_harness_dirs, sidecar_daemon_name)
+    namespace_harness_dirs, sidecar_daemon_name, task_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from terminal_backends.local import served_profile_child_env
-from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import ACTIVATE_IF_CLOUD, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
@@ -374,6 +374,21 @@ def _backend_cache_key(task_id: Optional[str], session_name: str = "", sidecar: 
     return f"{key}::local" if sidecar else key
 
 
+def _name_exec_daemon(env: dict, session: str, task_id: Optional[str], local_sidecar: bool) -> bool:
+    """Finish the BU_NAME of the daemon a routed ``env`` drives (a session's is already set): an unnamed call
+    with no operator BU_NAME gets its task's own daemon, and the hybrid sidecar a daemon derived from whichever
+    name that is. Browser Use direct cloud keeps the shared ``default`` daemon: the harness starts, and bills,
+    a cloud browser for every daemon name it spawns. Only that route marks its env with ``ACTIVATE_IF_CLOUD``.
+    Returns whether the daemon (the sidecar too) is the task's own."""
+    name, task_daemon = session, False
+    if task_id and not (session or "BU_NAME" in env or env.get(_CLOUD_BROWSER_SENTINEL) == ACTIVATE_IF_CLOUD):
+        name = env["BU_NAME"] = task_daemon_name(task_id)
+        task_daemon = True
+    if local_sidecar:
+        env["BU_NAME"] = sidecar_daemon_name(name)
+    return task_daemon
+
+
 def _export_real_profile_note(env: dict, key: str) -> None:
     """The session layer decides real profile vs fresh browser once per key; carry its note (if it fell
     back) so the result reports the browser this call actually drives."""
@@ -464,7 +479,6 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
         env[_PRIVATE_BROWSER_SENTINEL] = "1"  # named BU cloud browsers are exclusive to their daemon
         # Only intent: the harness attaches to a local Chrome already listening instead of autospawning, so
         # the live daemon's own report decides.
-        from tools.browser_use_shot import ACTIVATE_IF_CLOUD
         env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_IF_CLOUD
         return None
 
@@ -689,6 +703,12 @@ _daemon_owners: dict[tuple[str, ...], set[str]] = {}
 # idle expiry of named daemons (``expire_idle_daemon`` / ``session_lifecycle._stop_idle_named_daemons``). Guarded by ``_driven_daemons_lock``.
 _daemon_calls_in_flight: dict[tuple[str, ...], int] = {}
 _daemon_last_use: dict[tuple[str, ...], float] = {}
+# Driven daemons that are an unnamed call's own task daemon (or its sidecar): a person replying to a result
+# takes longer than a session browser's inactivity timeout, so these expire no sooner than
+# ``_TASK_DAEMON_MIN_IDLE_S``. Marked at registration; a sidecar's name alone cannot tell it from a named
+# session's. A subset of ``_driven_daemons``, guarded by ``_driven_daemons_lock``.
+_task_daemons: set[tuple[str, ...]] = set()
+_TASK_DAEMON_MIN_IDLE_S = 600.0
 _live_generation = functools.partial(_lazy_call, "browser.session_cdp", "live_cdp_generation", 0,
                                      "live CDP generation lookup failed")  # this profile's publish count
 # Route cache key -> whether its last browser_exec ran on the hybrid local sidecar.
@@ -724,6 +744,7 @@ def driven_daemon_owners(daemon: tuple[str, ...]) -> tuple[str, ...]:
 def _forget_daemon_locked(daemon: tuple[str, ...]) -> bool:
     _daemon_last_use.pop(daemon, None)
     _daemon_owners.pop(daemon, None)
+    _task_daemons.discard(daemon)
     return _driven_daemons.pop(daemon, None) is not None
 
 
@@ -742,11 +763,13 @@ def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
     return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
 
 
-def register_driven_daemon(daemon: tuple[str, ...], owner: str) -> None:
+def register_driven_daemon(daemon: tuple[str, ...], owner: str, task_daemon: bool = False) -> None:
     """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
-    starts a fresh one)."""
+    starts a fresh one). ``task_daemon``: it is an unnamed call's own task daemon (``_name_exec_daemon``)."""
     with _daemon_lock(daemon), _driven_daemons_lock:
         _driven_daemons[daemon] = hermes_home_key()
+        if task_daemon:
+            _task_daemons.add(daemon)
         _daemon_owners.setdefault(daemon, set()).add(owner)
         _daemon_calls_in_flight[daemon] = _daemon_calls_in_flight.get(daemon, 0) + 1
         _daemon_last_use[daemon] = time.monotonic()
@@ -800,7 +823,8 @@ def _pid_file_gone(pid_file: Path) -> bool:
 def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
     """Stop ``daemon`` if no call in ANY process has used it for ``idle_s`` seconds; True when stopped.
 
-    Run under the daemon owner's profile scope, with ``idle_s`` that owner's own inactivity timeout. This
+    Run under the daemon owner's profile scope, with ``idle_s`` that owner's own inactivity timeout, which a
+    task daemon raises to ``_TASK_DAEMON_MIN_IDLE_S`` (the janitor may call earlier: the floor decides). This
     process's view is checked under the daemon's lock (which registration takes); other processes' use is
     seen through the daemon's leases and shared activity stamp (``browser_harness_lease``), whose window no
     new call can enter until the stop is done."""
@@ -808,6 +832,8 @@ def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
     with _daemon_lock(daemon):
         now = time.monotonic()
         with _driven_daemons_lock:
+            if daemon in _task_daemons:
+                idle_s = max(idle_s, _TASK_DAEMON_MIN_IDLE_S)
             if (daemon not in _driven_daemons or _daemon_calls_in_flight.get(daemon)
                     or now - _daemon_last_use.get(daemon, now) <= idle_s):
                 return False
@@ -1064,8 +1090,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         env, session, task_id, bool(local), local_sidecar, route_key)
     if route_err:
         return tool_error(route_err)
-    if local_sidecar:
-        env["BU_NAME"] = sidecar_daemon_name(session)
+    task_daemon = _name_exec_daemon(env, session, task_id, local_sidecar)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
@@ -1104,7 +1129,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return {"error_result": tool_error(
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
-            register_driven_daemon(daemon, harness_owner(env))
+            register_driven_daemon(daemon, harness_owner(env), task_daemon)
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
             targets_log = _create_targets_log()

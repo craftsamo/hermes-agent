@@ -25,6 +25,7 @@ import psutil
 import tools.browser_use_cli as bu_cli
 from browser import session as bs
 from browser import session_cloud as bs_cloud
+from tools.browser_harness_dirs import sidecar_daemon_name, task_daemon_name
 
 
 @pytest.fixture(autouse=True)
@@ -1132,7 +1133,7 @@ class TestExecHybridPrivateUrlRouting:
         else:
             assert result["success"] is True, result
             assert self.local_keys == ["t::local"]
-            assert result["output"] == "_local_default"
+            assert result["output"] == sidecar_daemon_name(task_daemon_name("t"))
 
     def test_long_sidecar_sessions_keep_distinct_daemons_through_cleanup(self):
         prefix = "x" * 57
@@ -1147,9 +1148,10 @@ class TestExecHybridPrivateUrlRouting:
     def test_sidecar_route_has_its_own_daemon_and_sticks_for_url_less_calls(self):
         """The harness daemon reads BU_CDP_* once at spawn, so the sidecar must not share the cloud
         route's daemon; a follow-up with no URL literal keeps driving the page the last call opened."""
-        steps = [('new_tab("https://example.com/")', "default"),
-                 (f'new_tab("{self.LAN}")', "_local_default"),
-                 ('print(js("document.title"))', "_local_default")]
+        task, sidecar = task_daemon_name("t"), sidecar_daemon_name(task_daemon_name("t"))
+        steps = [('new_tab("https://example.com/")', task),
+                 (f'new_tab("{self.LAN}")', sidecar),
+                 ('print(js("document.title"))', sidecar)]
 
         daemons = [json.loads(bu_cli.browser_exec(code, task_id="t"))["output"] for code, _ in steps]
 

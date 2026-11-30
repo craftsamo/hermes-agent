@@ -131,8 +131,9 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
     monkeypatch.setattr(bs, "_get_session_inactivity_timeout",
                         lambda: 0 if str(get_hermes_home()) == other_home else here_timeout[0])
 
-    def call(session: str) -> None:
-        assert json.loads(bu_cli.browser_exec("print(1)", session=session, task_id="t-idle"))["success"] is True
+    def call(session: str) -> None:  # the unnamed call has no task: a task's own daemon would expire like a named one
+        task_id = "t-idle" if session else None
+        assert json.loads(bu_cli.browser_exec("print(1)", session=session, task_id=task_id))["success"] is True
 
     for session in ("research", "kept", "quiet", ""):
         call(session)
