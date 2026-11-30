@@ -13,7 +13,9 @@ import threading
 from pathlib import Path
 
 from pm.environments import dependency_home_root, install_state_dir, runtime_facts_path
-from pm.filesystem import durable_write_bytes, file_digest, inherit_parent_acl, read_bytes_or_none
+from pm.filesystem import (
+    durable_write_bytes, file_digest, inherit_parent_acl, read_bytes_or_none, refuse_dangling_symlink,
+)
 from pm.workspace import enabled_plugin_dirs, select_workspace_members
 
 
@@ -134,6 +136,7 @@ class PluginSelection:
         if not self.home.is_relative_to(dependency_home_root().resolve()):
             raise ValueError("config path is outside Hermes state")
         self.path = self.home / "config.yaml"
+        refuse_dangling_symlink(self.path)
         self.previous = read_bytes_or_none(self.path)  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
         expected = selection.get("expected_config")
         actual = hashlib.sha256(self.previous).hexdigest() if self.previous is not None else "missing"

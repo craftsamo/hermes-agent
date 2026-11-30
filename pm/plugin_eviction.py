@@ -32,7 +32,7 @@ from pathlib import Path
 
 from pm.environment import BuildFailure, ResolutionConflict  # noqa: TID251
 from pm.environments import install_state_dir, runtime_facts_path
-from pm.filesystem import durable_write_bytes, file_digest, native, read_bytes_or_none
+from pm.filesystem import durable_write_bytes, file_digest, native, read_bytes_or_none, refuse_dangling_symlink
 from pm.package import InstallError
 from pm.plugins_state import RECORD
 
@@ -230,6 +230,7 @@ class PluginEviction:
         from hermes_yaml import roundtrip_yaml
 
         path = home / "config.yaml"
+        refuse_dangling_symlink(path)
         previous = read_bytes_or_none(path)  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
         yaml = roundtrip_yaml()
         config = (yaml.load(previous.decode("utf-8-sig")) if previous else None) or {}

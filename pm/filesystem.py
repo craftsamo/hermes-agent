@@ -224,8 +224,25 @@ def file_digest(path: Path) -> str | None:
     return hashlib.sha256(data).hexdigest() if data is not None else None
 
 
+def refuse_dangling_symlink(path: Path) -> None:
+    """Raise ``ValueError`` when ``path`` is a symlink whose target is missing.
+
+    ``durable_write_bytes`` writes through a link, so a dangling one would make the write create
+    its target and a rollback (previous bytes None) delete the link itself; callers refuse first.
+    """
+    if path.is_symlink() and not path.exists():
+        raise ValueError(f"{path.name} is a dangling symlink; restore its target first: {path}")
+
+
 def durable_write_bytes(path: Path, data: bytes) -> None:
-    """Replace ``path`` atomically and fsync file and directory so a crash keeps old or new bytes."""
+    """Replace ``path`` atomically and fsync file and directory so a crash keeps old or new bytes.
+
+    A symlinked ``path`` (a ``config.yaml`` linked into a version-controlled dotfiles tree) is
+    written through: the rename lands on the link's target, so the link survives, the same
+    contract as ``utils.atomic_replace``.
+    """
+    if os.path.islink(path):
+        path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".publish-")
     try:
