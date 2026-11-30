@@ -200,7 +200,9 @@ def _default_user_data_dir(key: str, home_key: str) -> str:
     return str(_ephemeral_root(home_key) / f"{digest}-{owner}{ns_tag()}")
 
 
-def _launch_timeout(timeout: Optional[float]) -> float:
+def _launch_timeout(timeout: Optional[float | Callable[[], float]]) -> float:
+    if callable(timeout):  # evaluated where the wait starts (after ``prepare``), not when the launch was requested
+        timeout = timeout()
     if timeout is not None:
         return float(timeout)
     from tools.browser_session_cloud import command_timeout
@@ -496,7 +498,7 @@ def _live_local_holder(user_data_dir: str) -> Optional[int]:
 
 
 def _attach_local(key: str, user_data_dir: str, home_key: str,
-                  timeout: Optional[float]) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
+                  timeout: Optional[float | Callable[[], float]]) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
     """Attach to this environment's live Chromium on ``user_data_dir``; ``(None, None)`` when none holds it (a
     launch may start one). A live holder whose endpoint does not answer (paused, hung) is waited for, then
     refused: a launch over it would only wipe its ``DevToolsActivePort`` and lose it for every later attach."""
@@ -556,7 +558,8 @@ def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare,
 
 def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir: Optional[str] = None,
                     ephemeral: bool = True, headed: Optional[bool] = None, extra_args=(),
-                    env: Optional[dict] = None, timeout: Optional[float] = None, sandbox_bypass: bool = True,
+                    env: Optional[dict] = None, timeout: Optional[float | Callable[[], float]] = None,
+                    sandbox_bypass: bool = True,
                     prepare: Optional[Callable[[], Optional[str]]] = None,
                     ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
     """Start (or reuse) the Chromium for ``key``; ``(browser, None)`` or ``(None, error)``.
@@ -568,7 +571,8 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
     user's real browser) never gets the host's sandbox-bypass flags. ``prepare`` (a persistent dir only) runs
     right before a fresh launch, inside the same cross-process step, never when attaching: a profile copy
     written there can neither race another process's copy nor land under a browser that just came up; a
-    message it returns is the launch's error, as is."""
+    message it returns is the launch's error, as is. ``timeout`` may be a callable: it is evaluated where the
+    DevTools wait starts, after ``prepare`` has spent its time."""
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     from hermes_constants import hermes_home_key
     if (refused := run_elsewhere_refusal()) is not None:  # that backend writes browser.executable_path

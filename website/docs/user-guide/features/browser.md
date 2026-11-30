@@ -13,12 +13,12 @@ browser over the Chrome DevTools Protocol (CDP) — with three companion tools
 (`browser_cdp` and `browser_dialog` only while a CDP endpoint is configured, see
 [Companion tools](#companion-tools)):
 
-| Tool | Purpose |
-|------|---------|
-| `browser_exec` | Navigate, read, click, type, scrape and screenshot by running Python with pre-imported browser helpers. |
-| `browser_cdp` | Send one raw CDP command (cookies, network control, iframe-scoped evaluation, anything the helpers don't cover). |
-| `browser_dialog` | Accept or dismiss a native JavaScript dialog (`alert` / `confirm` / `prompt` / `beforeunload`) blocking the page. |
-| `browser_vault` | Fill saved logins, cards, addresses and 2FA codes into the current page without the secrets entering the conversation. |
+| Tool             | Purpose                                                                                                                |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `browser_exec`   | Navigate, read, click, type, scrape and screenshot by running Python with pre-imported browser helpers.                |
+| `browser_cdp`    | Send one raw CDP command (cookies, network control, iframe-scoped evaluation, anything the helpers don't cover).       |
+| `browser_dialog` | Accept or dismiss a native JavaScript dialog (`alert` / `confirm` / `prompt` / `beforeunload`) blocking the page.      |
+| `browser_vault`  | Fill saved logins, cards, addresses and 2FA codes into the current page without the secrets entering the conversation. |
 
 Where the browser comes from is a separate choice:
 
@@ -44,18 +44,18 @@ aggregate them at the end.
 
 The helpers:
 
-| Helper | Does |
-|--------|------|
-| `new_tab(url)` | Open a URL (use for the first navigation). |
-| `goto_url(url)` | Navigate the current tab (later navigations). |
-| `wait_for_load()` | Wait for the page to finish loading. |
-| `page_info()` | Summarize the current page state. |
-| `js(expr)` | Evaluate JavaScript and return the value (wrap function bodies as `js('(() => {...})()')`). |
-| `fill_input(selector, text)` | Type into an input. |
-| `click_at_xy(x, y)` | Click viewport coordinates. |
-| `capture_screenshot()` | Save a screenshot and print its path. |
+| Helper                           | Does                                                                                                                                             |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `new_tab(url)`                   | Open a URL (use for the first navigation).                                                                                                       |
+| `goto_url(url)`                  | Navigate the current tab (later navigations).                                                                                                    |
+| `wait_for_load()`                | Wait for the page to finish loading.                                                                                                             |
+| `page_info()`                    | Summarize the current page state.                                                                                                                |
+| `js(expr)`                       | Evaluate JavaScript and return the value (wrap function bodies as `js('(() => {...})()')`).                                                      |
+| `fill_input(selector, text)`     | Type into an input.                                                                                                                              |
+| `click_at_xy(x, y)`              | Click viewport coordinates.                                                                                                                      |
+| `capture_screenshot()`           | Save a screenshot and print its path.                                                                                                            |
 | `cdp('Domain.method', **kwargs)` | Raw CDP — e.g. `cdp('Accessibility.getFullAXTree')` for the accessibility tree, `cdp('DOM.getBoxModel', backendNodeId=n)` for click coordinates. |
-| `ensure_real_tab()` | Recover from a stale or internal tab. |
+| `ensure_real_tab()`              | Recover from a stale or internal tab.                                                                                                            |
 
 The model batches a whole sub-procedure (navigate, wait, extract, act) into one
 call instead of spending a call per action:
@@ -74,8 +74,7 @@ directly. Text-only models are told to work text-first (`page_info()`, `js()`,
 messaging platforms you can ask the agent to send you a screenshot — it arrives
 as a native photo attachment.
 
-**Parameters.** Besides `code`, the tool takes `timeout_s` (default 300, max
-1800) and `session`. Each `session` name gets its own driver process and its
+**Parameters.** Besides `code`, the tool takes `timeout_s` (default 300, max 1800) and `session`. Each `session` name gets its own driver process and its
 own browser (a separate Chromium locally, a separate cloud browser on cloud
 providers), so parallel subagents or simultaneous chats don't clobber one
 shared browser. Omitting `session` uses the shared default session, which is
@@ -146,11 +145,11 @@ that device.
 
 ```yaml
 browser:
-  executable_path: ""     # Chromium binary to launch instead of the packaged one
-  user_data_dir: ""       # persistent profile directory; "" = fresh profile per session
-  chromium_args: []       # extra Chromium command-line flags, e.g. ["--lang=de-DE"]
-  headed: false           # true = visible window
-  command_timeout: 30     # Chromium launch timeout floor (seconds)
+  executable_path: '' # Chromium binary to launch instead of the packaged one
+  user_data_dir: '' # persistent profile directory; "" = fresh profile per session
+  chromium_args: [] # extra Chromium command-line flags, e.g. ["--lang=de-DE"]
+  headed: false # true = visible window
+  command_timeout: 30 # Chromium launch timeout floor (seconds)
   inactivity_timeout: 120 # close an idle browser after N seconds
 ```
 
@@ -162,7 +161,7 @@ browsing.
 
 ```yaml
 browser:
-  headed: true  # default: false
+  headed: true # default: false
 ```
 
 Headed mode does two things:
@@ -222,12 +221,12 @@ BROWSERBASE_SESSION_TIMEOUT=1800
 
 Browserbase stealth features:
 
-| Feature | Default | Notes |
-|---------|---------|-------|
-| Basic Stealth | Always on | Random fingerprints, viewport randomization, CAPTCHA solving |
-| Residential Proxies | On | Routes through residential IPs for better access |
-| Advanced Stealth | Off | Custom Chromium build, requires Scale Plan |
-| Keep Alive | On | Session reconnection after network hiccups |
+| Feature             | Default   | Notes                                                        |
+| ------------------- | --------- | ------------------------------------------------------------ |
+| Basic Stealth       | Always on | Random fingerprints, viewport randomization, CAPTCHA solving |
+| Residential Proxies | On        | Routes through residential IPs for better access             |
+| Advanced Stealth    | Off       | Custom Chromium build, requires Scale Plan                   |
+| Keep Alive          | On        | Session reconnection after network hiccups                   |
 
 If paid features aren't available on your plan, Hermes automatically falls back — first disabling `keepAlive`, then proxies — so browsing still works on free plans.
 
@@ -299,7 +298,7 @@ stays on the cloud browser, which cannot reach your network.
 
 By default, local browsing runs in a clean, throwaway profile — the agent is
 logged into nothing. Turn on **real profile browsing** to let the agent browse
-as *you*, with your existing logins and cookies:
+as _you_, with your existing logins and cookies:
 
 ```yaml
 # ~/.hermes/config.yaml
@@ -327,11 +326,20 @@ profile is copied — other Chrome profiles are never snapshotted.
 The snapshot browser runs **headless** — it drives your profile in the
 background with no visible window and never steals focus, so you can keep
 working while the agent tweets, fills forms, or scrapes on your behalf.
-(Headless here uses Chrome's *new* headless mode, which reads your normal
+(Headless here uses Chrome's _new_ headless mode, which reads your normal
 cookie store, so your logins still load.) If you'd rather watch it work, the
 same [headed-mode](#headed-mode-visible-browser-window) toggle applies —
 `browser.headed: true` opens a visible window for real-profile browsing too. On a display-less host (servers, CI) it always runs
 headless regardless.
+
+New headless normally advertises itself as `HeadlessChrome/<version>`, and some
+sites gate on that string alone — WhatsApp Web, for one, answers a perfectly
+current headless browser with its "WhatsApp works with Google Chrome 100+"
+update page. The headless launch therefore advertises the **same version** your
+browser actually reports, under the ordinary `Chrome/` token. Nothing else about
+the browser changes, and headed mode is untouched. Note that overriding the user
+agent also clears the User-Agent Client Hints brand list (`navigator.userAgentData.brands`
+comes back empty), which is the standard Chromium trade-off for this flag.
 
 If your browser has several profiles (say a work profile and a personal one)
 and you don't want "whichever profile you touched last" deciding the agent's
@@ -341,12 +349,38 @@ identity, pin the snapshot source explicitly:
 # ~/.hermes/config.yaml
 browser:
   use_real_profile: true
-  real_profile_pin: "Profile 2"   # directory name under the browser's user-data dir
+  real_profile_pin: 'Profile 2' # directory name under the browser's user-data dir
 ```
 
 A pin naming a profile directory that doesn't exist never silently falls back to
 the last-used profile: the agent gets a fresh browser without your logins and a
 message naming the bad pin.
+
+:::note macOS: the snapshot browser blocks Dock launches of the same app
+macOS treats every process running out of one app bundle as one application.
+While the headless snapshot browser launched from `/Applications/<Browser>.app`
+is alive, clicking that browser in the Dock (or Spotlight, or `open -a`) only
+activates the headless instance, so your everyday browser will not open until
+Hermes exits. To keep both usable, launch the snapshot from an APFS clone of the
+bundle at another path — it has no shared LaunchServices identity, and because
+the clone's code signature is untouched, the Keychain `Safe Storage` entry still
+lets it decrypt your cookies:
+
+```bash
+cp -Rc "/Applications/Brave Browser.app" "$HOME/.hermes/Brave Agent.app"
+```
+
+```yaml
+# ~/.hermes/config.yaml
+browser:
+  use_real_profile: true
+  real_profile_binary: '~/.hermes/Brave Agent.app/Contents/MacOS/Brave Browser'
+```
+
+Re-clone after the browser updates (the copy is a snapshot of the binary, not
+a link). The path must be absolute (`~` is expanded). A path that is relative or
+not an executable fails closed rather than falling back to the real bundle.
+:::
 
 When you turn the toggle back off, Hermes deletes the snapshot store
 (`~/.hermes/browser-profile/`) on the next browser use, so the copied
@@ -444,7 +478,7 @@ Lightpanda is a **local engine** (a browser source, like local Chromium), not a 
 # Add to ~/.hermes/config.yaml
 browser:
   cloud_provider: local
-  engine: lightpanda   # auto (default, Chromium) | lightpanda
+  engine: lightpanda # auto (default, Chromium) | lightpanda
 ```
 
 Hermes launches `lightpanda serve --host 127.0.0.1 --port <free>` itself — one process per `browser_exec` session name (or per task) — and points `browser_exec` at it. No Chromium or Node.js is needed. The process is reaped after `browser.inactivity_timeout`, on exit, and by the orphan sweep if Hermes crashes. All of these processes share one on-disk HTTP cache at `$HERMES_HOME/cache/browser-use/lightpanda/http-cache`, so repeat visits skip re-downloading assets. Hermes passes the cache flag only when the installed Lightpanda supports it (0.3.x+); older binaries simply run without a cache. To clear it, stop your Lightpanda sessions first, then delete that directory.
@@ -509,9 +543,9 @@ Then launch the Hermes CLI and run `/browser connect`.
 
 **Why `--user-data-dir`?** Without it, launching a Chromium-family browser while a regular instance is already running typically opens a new window on the existing process — and that existing process was not started with `--remote-debugging-port`, so port 9222 never opens. A dedicated user-data-dir forces a fresh browser process where the debug port actually listens. `--no-first-run --no-default-browser-check` skips the first-launch wizard for the fresh profile.
 
-**Chrome 136+ makes the dedicated profile mandatory.** Two separate mechanisms are in play, and neither applies once you pass a non-default `--user-data-dir`. First, since [Chrome 136](https://developer.chrome.com/blog/remote-debugging-port) `--remote-debugging-port` and `--remote-debugging-pipe` "will no longer be respected if attempting to debug the default Chrome data directory" — the flag is silently ignored, no dialog, and `/browser connect` (or `curl http://127.0.0.1:9222/json/version`) gets connection refused even from a cold start. Second, [Chrome 144+](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session) adds an opt-in *approval* flow for debugging your real profile: you enable it under `chrome://inspect/#remote-debugging`, and Chrome then shows an **"Allow remote debugging?"** dialog for **every incoming connection** (not once per launch), with nothing listening until you press **Allow**. If you see that dialog, you are on the approval path, not the flag path. The fix is exactly the commands above: point `--user-data-dir` somewhere other than your default profile directory (e.g. `$HOME/.hermes/chrome-debug`), which needs neither the toggle nor the dialog. This applies to Chrome, Chromium, Edge, and Brave builds that have picked up the change.
+**Chrome 136+ makes the dedicated profile mandatory.** Two separate mechanisms are in play, and neither applies once you pass a non-default `--user-data-dir`. First, since [Chrome 136](https://developer.chrome.com/blog/remote-debugging-port) `--remote-debugging-port` and `--remote-debugging-pipe` "will no longer be respected if attempting to debug the default Chrome data directory" — the flag is silently ignored, no dialog, and `/browser connect` (or `curl http://127.0.0.1:9222/json/version`) gets connection refused even from a cold start. Second, [Chrome 144+](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session) adds an opt-in _approval_ flow for debugging your real profile: you enable it under `chrome://inspect/#remote-debugging`, and Chrome then shows an **"Allow remote debugging?"** dialog for **every incoming connection** (not once per launch), with nothing listening until you press **Allow**. If you see that dialog, you are on the approval path, not the flag path. The fix is exactly the commands above: point `--user-data-dir` somewhere other than your default profile directory (e.g. `$HOME/.hermes/chrome-debug`), which needs neither the toggle nor the dialog. This applies to Chrome, Chromium, Edge, and Brave builds that have picked up the change.
 
-A dedicated profile starts out signed out of everything. If you want the agent to browse with your existing logins *and* no approval dialog, use [`browser.use_real_profile`](#real-profile-browsing-use-your-own-logins) instead: it snapshots your active profile into a copy and drives that, which is a non-default user-data-dir and so never triggers either mechanism.
+A dedicated profile starts out signed out of everything. If you want the agent to browse with your existing logins _and_ no approval dialog, use [`browser.use_real_profile`](#real-profile-browsing-use-your-own-logins) instead: it snapshots your active profile into a copy and drives that, which is a non-default user-data-dir and so never triggers either mechanism.
 :::
 
 When connected, `browser_exec`, `browser_cdp`, `browser_dialog` and `browser_vault` all drive your live browser instead of launching their own. The endpoint can also be set persistently with `browser.cdp_url` in `config.yaml` or the `BROWSER_CDP_URL` environment variable.
@@ -591,11 +625,11 @@ A persistent **CDP supervisor** — one WebSocket per task subscribed to Page/Ru
 
 **Dialog policy** is configured in `config.yaml` under `browser.dialog_policy`:
 
-| Policy | Behavior |
-|--------|----------|
+| Policy                   | Behavior                                                                                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `must_respond` (default) | Capture the dialog and wait for an explicit `browser_dialog()` call. Safety auto-dismiss after `browser.dialog_timeout_s` (default 300s) so a buggy agent can't stall forever. |
-| `auto_dismiss` | Capture, dismiss immediately. The agent doesn't have to act. |
-| `auto_accept` | Capture, accept immediately. Useful when navigating pages with aggressive `beforeunload` prompts. |
+| `auto_dismiss`           | Capture, dismiss immediately. The agent doesn't have to act.                                                                                                                   |
+| `auto_accept`            | Capture, accept immediately. Useful when navigating pages with aggressive `beforeunload` prompts.                                                                              |
 
 ### `browser_vault`
 

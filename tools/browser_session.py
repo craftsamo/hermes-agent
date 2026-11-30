@@ -25,6 +25,7 @@ import threading
 import uuid
 from typing import Any, Callable, Optional
 
+from hermes_cli.browser_connect_prep import PreparationTimeout, TimedOutReason
 from hermes_cli.config import DEFAULT_CONFIG
 from hermes_constants import hermes_home_key
 from utils import env_int
@@ -237,6 +238,8 @@ def _create_local_session(cache_key: str, allow_real_profile: bool = True) -> di
     if allow_real_profile:
         from tools.browser_session_real_profile import real_profile_cdp, real_profile_fallback_note, real_profile_key
         cdp_url, err = real_profile_cdp()
+        if isinstance(err, TimedOutReason):  # a spent budget is a retryable refusal: no fresh browser, no note
+            raise PreparationTimeout(str(err))
         if err:
             logger.warning("real-profile unavailable for %s, using a fresh browser: %s", cache_key, err)
             fallback_note = real_profile_fallback_note(err)
@@ -266,6 +269,8 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
                        provider_name, e, cache_key, exc_info=True)
         try:
             local = _create_local_session(cache_key)
+        except PreparationTimeout:
+            raise
         except Exception as local_error:  # health: allow BLE001 -- report both failures together
             raise RuntimeError(f"Cloud provider {provider_name} failed ({e}) and local "
                                f"fallback also failed ({local_error})") from e

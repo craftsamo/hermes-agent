@@ -455,6 +455,14 @@ DEFAULT_CONFIG = {
         # agent the wrong identity. A pin naming a missing directory never falls back to another
         # profile: the session gets a fresh browser without the user's logins.
         "real_profile_pin": "",
+        # Launch the real-profile snapshot with THIS executable instead of the detected browser's
+        # own binary. macOS: LaunchServices treats every process out of one app bundle as one app,
+        # so while the headless snapshot browser from /Applications/<Browser>.app is alive a Dock /
+        # Spotlight launch only activates it and the everyday browser cannot be opened. Point this
+        # at an APFS clone of the bundle (`cp -Rc`, signature untouched) at another path: no shared
+        # identity, and Keychain-encrypted cookies still decrypt (the Safe Storage ACL matches on
+        # bundle id + team, not path). A path that is not an executable FAILS CLOSED.
+        "real_profile_binary": "",
         # CDP supervisor: dialog + frame detection over a persistent WebSocket; active only with a
         # CDP-capable backend (Browserbase, or local Chrome via /browser connect). See
         # website/docs/developer-guide/browser-supervisor.md.
