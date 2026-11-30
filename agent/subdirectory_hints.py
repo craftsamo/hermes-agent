@@ -11,7 +11,7 @@ import shlex
 from pathlib import Path
 from typing import Dict, Any, Optional, Set
 
-from agent.prompt_builder import _read_text_with_timeout, _scan_context_content, _truncate_content
+from agent.prompt_builder import _config_readonly, _read_text_with_timeout, _scan_context_content, _truncate_content
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,24 @@ def _containment_root(anchor: Path, directory: Path) -> Path:
     return directory if wide else anchor
 
 
+def _trusted_context_roots() -> list[Path]:
+    """Existing absolute directories of ``security.context_file_trusted_roots`` (``~`` expanded, resolved).
+    Anything else in the list (non-string, empty, relative, missing, not a directory) is ignored."""
+    security = _config_readonly("security.context_file_trusted_roots").get("security")
+    entries = security.get("context_file_trusted_roots") if isinstance(security, dict) else None
+    roots: list[Path] = []
+    for entry in entries if isinstance(entries, (list, tuple)) else ():
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        expanded = Path(os.path.expanduser(entry.strip()))
+        try:
+            if expanded.is_absolute() and (root := expanded.resolve()).is_dir():
+                roots.append(root)
+        except (OSError, RuntimeError):
+            continue
+    return roots
+
+
 def _resolved_hint_target(hint_path: Path, working_dir: Path) -> Optional[Path]:
     """Resolved hint-file target, or None when the file must not be loaded.
 
@@ -56,16 +74,19 @@ def _resolved_hint_target(hint_path: Path, working_dir: Path) -> Optional[Path]:
     ``sub/AGENTS.md -> ~/.aws/credentials`` would inject an out-of-tree file
     into the tool result. The resolved target must stay inside the resolved
     working dir (same containment ``_within_working_dir`` applies to the
-    directory itself) and pass the canonical read deny-list
-    (``context_references`` applies it to explicit @-references), which also
-    catches in-tree targets like a symlink to the project ``.env``.
+    directory itself) or inside a ``security.context_file_trusted_roots``
+    directory (a user-owned checkout the file is deliberately linked into),
+    and pass the canonical read deny-list (``context_references`` applies it
+    to explicit @-references), which also catches in-tree targets like a
+    symlink to the project ``.env``. A trusted root never waives the deny-list.
     """
     try:
         resolved = hint_path.resolve()
     except (OSError, RuntimeError):
         return None
     try:
-        inside = resolved.is_relative_to(working_dir)
+        inside = resolved.is_relative_to(working_dir) or any(
+            resolved.is_relative_to(root) for root in _trusted_context_roots())
     except (OSError, ValueError, RuntimeError):
         inside = False
     if not inside:
