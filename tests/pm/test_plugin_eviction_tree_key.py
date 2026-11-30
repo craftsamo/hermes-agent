@@ -46,3 +46,43 @@ def test_evicting_one_of_two_same_named_trees_keeps_the_other_on(tmp_path, monke
     if failing == "team/acme":  # the nested fork has a key of its own: the working catalog copy stays on
         assert loads == {catalog}
         assert plugins["enabled"] == ["acme"]
+
+
+def _linked_config_home(tmp_path, monkeypatch, *, target_exists: bool):
+    """A home enabling one plugin whose config.yaml links into a dotfiles tree; returns the eviction inputs."""
+    import hermes_constants
+
+    home = tmp_path / "home"
+    tree = _tree(home, "acme", "acme")
+    tracked = tmp_path / "dotfiles" / "config.yaml"
+    if target_exists:
+        tracked.parent.mkdir()
+        tracked.write_text(yaml.safe_dump({"plugins": {"enabled": ["acme"]}}), encoding="utf-8")
+    (home / "config.yaml").symlink_to(tracked)
+    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: home)
+    monkeypatch.setattr(pstate, "_profiles_root", lambda: tmp_path / "no-profiles")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    return home, tracked, [(home / "plugins", "acme", tree)], {tree.resolve(): "fixture: does not build"}
+
+
+def test_eviction_refuses_a_dangling_config_symlink(tmp_path, monkeypatch):
+    """Writing through a link whose target is missing would create the target, and a rollback would then
+    delete the link itself; the eviction is refused before anything is written."""
+    from pm.plugin_eviction import PluginEviction
+
+    home, tracked, entries, reasons = _linked_config_home(tmp_path, monkeypatch, target_exists=False)
+    with pytest.raises(ValueError, match="dangling symlink"):
+        PluginEviction(entries, reasons, configs=())
+    assert (home / "config.yaml").is_symlink()
+    assert not tracked.parent.exists()
+
+
+def test_eviction_writes_through_a_symlinked_config(tmp_path, monkeypatch):
+    """The eviction rewrites the link's target; the home keeps its link into the dotfiles tree."""
+    from pm.plugin_eviction import PluginEviction
+    from pm.publication import selection_snapshot
+
+    home, tracked, entries, reasons = _linked_config_home(tmp_path, monkeypatch, target_exists=True)
+    PluginEviction(entries, reasons, configs=selection_snapshot()).publish(tmp_path / "repo")
+    assert (home / "config.yaml").is_symlink()
+    assert yaml.safe_load(tracked.read_text(encoding="utf-8"))["plugins"]["disabled"] == ["acme"]
