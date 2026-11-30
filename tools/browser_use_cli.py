@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from hermes_cli.browser_connect_prep import PreparationTimeout, TimedOutReason, budget as preparation_budget
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -140,6 +141,8 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
     """Export the CDP endpoint from ``get_session_info(cache_key)``; error string on failure / no CDP."""
     try:
         cdp = str((get_session_info(cache_key) or {}).get("cdp_url") or "")
+    except PreparationTimeout:
+        raise  # a spent preparation budget is a retryable refusal for the whole call, not a failed backend
     except Exception as e:
         return fail_msg(e)
     if not cdp:
@@ -510,7 +513,8 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool) -> Optional[str]:
     (no provider, CDP override, or legacy BU cloud config) → silent upgrade; or ``force_local`` (consent-gated
     ``local`` arg) → the user's browser even under a cloud backend. Operator overrides (BU_CDP_* env,
     /browser connect, ``browser.cdp_url``) own the session either way. A launch error is returned;
-    ``_route_backend`` then falls back to the normal backend and reports it, never silently."""
+    ``_route_backend`` then falls back to the normal backend and reports it, never silently. A spent
+    preparation budget is not such an error: it raises ``PreparationTimeout`` out of the whole route."""
     if not _real_profile_consented() or _has_cdp_env(env):
         return None
     from tools.browser_session_cdp import get_cdp_override_raw
@@ -524,6 +528,8 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool) -> Optional[str]:
                             or is_legacy_browser_use_cloud_config(_read_browser_cfg())):
         return None
     cdp, err = real_profile_cdp()
+    if isinstance(err, TimedOutReason):  # never a fallback: the route must neither launch nor remember one
+        raise PreparationTimeout(str(err))
     if cdp and not err:
         _set_cdp_env(env, cdp)
         env[_BOT_DESKTOP_BROWSER_SENTINEL] = "local"  # the user's real Chromium, whatever browser.engine says
@@ -889,6 +895,18 @@ def _route_exec_current(env: dict, session: str, task_id: Optional[str], local: 
     return routed, route_err, sidecar, generation
 
 
+def _route_exec_within_budget(env: dict, session: str, task_id: Optional[str], local: bool, local_sidecar: bool,
+                              route_key: str, deadline: float) -> tuple[dict, Optional[str], bool, int]:
+    """``_route_exec_current`` spending from the call's preparation budget (until the monotonic ``deadline``).
+    A spent budget comes back as the error: nothing was launched or published and no real-profile fallback
+    was recorded, so the next call prepares afresh instead of staying on a signed-out browser."""
+    try:
+        with preparation_budget(deadline=deadline):
+            return _route_exec_current(env, session, task_id, local, local_sidecar, route_key)
+    except PreparationTimeout as exc:
+        return env, str(exc), local_sidecar, 0
+
+
 def _reload_if_republished(env: dict, generation: int) -> None:
     """Stop this call's daemon if the profile published a new endpoint while it spawned on the old one."""
     if _live_generation() == generation:
@@ -920,6 +938,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     from agent.redact import redact_sensitive_text
     from tools.hosted_tool_policy import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
+    # ONE budget for the whole call: backend routing (real-profile lock wait, snapshot, launch) spends from
+    # it and the CLI gets what is left, so preparation can never outlive the call.
+    timeout = _clamp_timeout(timeout_s)
+    deadline = time.monotonic() + timeout
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
     if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
         return tool_error(refusal)
@@ -943,8 +965,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if session and not _SESSION_RE.match(session):
         return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
                           "dashes, or underscores (e.g. 'r7k2').")
-    env, route_err, local_sidecar, generation = _route_exec_current(
-        env, session, task_id, bool(local), local_sidecar, route_key)
+    env, route_err, local_sidecar, generation = _route_exec_within_budget(
+        env, session, task_id, bool(local), local_sidecar, route_key, deadline)
     if route_err:
         return tool_error(route_err)
     daemon_name = _name_exec_daemon(env, session, None if _on_bu_direct_cloud(env) else task_id)
@@ -974,12 +996,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
         env["BU_AUTOSPAWN"] = "1"
 
-    timeout = _clamp_timeout(timeout_s)
     started = time.time()
 
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
-        daemon = _begin_daemon_call(env, min(_REAP_WAIT_S, timeout))
+        # Waiting out a daemon's idle stop spends from the call's deadline like routing does.
+        daemon = _begin_daemon_call(env, max(0.0, min(_REAP_WAIT_S, deadline - time.monotonic())))
         if daemon is None:
             return {"error_result": tool_error(
                 "This task's browser daemon is still being stopped after sitting idle; nothing ran. Retry the call.")}
@@ -989,7 +1011,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             from agent.periodic_scheduler import schedule
             owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
             try:
-                return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                return {"proc": _run_cli_killing_process_group(cmd, code, env, left)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
                     f"browser-use exec timed out after {timeout}s. The daemon may still be working; retry "
