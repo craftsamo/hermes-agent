@@ -9,6 +9,7 @@ The harness speaks CDP to whatever ``browser.session`` resolved for the call: an
 import contextlib
 import contextvars
 import functools
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -24,6 +25,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from agent.periodic_scheduler import schedule
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -32,9 +34,10 @@ from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
+from browser import session as browser_session
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
-from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import ACTIVATE_IF_CLOUD, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -361,6 +364,40 @@ def _sidecar_daemon_name(name: str) -> str:
     spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
     cloud browser it is already attached to. User session names cannot start with ``_``."""
     return f"_local_{name or 'default'}"[:64]
+
+
+_TASK_DAEMON_PREFIX = "_task_"
+
+
+def _task_daemon_name(task_id: str) -> str:
+    """BU_NAME of the harness daemon an unnamed browser_exec of ``task_id`` drives. The harness reuses any
+    live daemon of a name, so one shared ``default`` let a task drive the browser another task's daemon
+    latched, or the same tab of a shared one; a named daemon gets its own tab and closes it on shutdown.
+    User session names cannot start with ``_``."""
+    return _TASK_DAEMON_PREFIX + hashlib.sha256(task_id.encode()).hexdigest()[:24]
+
+
+def _name_exec_daemon(env: dict, session: str, task_id: Optional[str]) -> str:
+    """Set the BU_NAME of the daemon a browser_exec drives: its session, else its task's; an operator's
+    BU_NAME stays. Returns the name its private-URL sidecar derives from (``""`` = default)."""
+    if session:
+        env["BU_NAME"] = session
+    elif task_id and "BU_NAME" not in env:
+        env["BU_NAME"] = _task_daemon_name(task_id)
+    else:
+        return ""
+    return env["BU_NAME"]
+
+
+def _on_bu_direct_cloud(env: dict) -> bool:
+    """Whether a routed ``env`` runs on Browser Use direct cloud (BU_AUTOSPAWN): the harness starts, and
+    bills, a cloud browser for every daemon name it spawns, so unnamed calls keep one shared ``default``
+    daemon there instead of one per task. Only that route marks its env with ``ACTIVATE_IF_CLOUD``."""
+    return env.get(_CLOUD_BROWSER_SENTINEL) == ACTIVATE_IF_CLOUD
+
+
+def _is_task_daemon(identity: tuple[str, ...]) -> bool:
+    return identity[-1].startswith((_TASK_DAEMON_PREFIX, _sidecar_daemon_name(_TASK_DAEMON_PREFIX)))
 
 
 def _export_real_profile_note(env: dict, key: str) -> None:
@@ -800,6 +837,103 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
     return True
 
 
+# Task daemons (``_task_daemon_name``) end when idle rather than at shutdown: one per task would otherwise
+# pile up, each holding a tab. The browser janitor stops them (``idle_task_daemon_homes``), each under its
+# owning profile's scope, which building the harness env needs. Guarded by ``_daemon_cv`` (the
+# ``_driven_daemons`` lock).
+_TASK_DAEMON_IDLE_S = 600
+# Longest a call waits for its own daemon's idle stop: one --reload's 15 s bound plus the 10 s drain after a kill.
+_REAP_WAIT_S = 30
+_daemon_cv = threading.Condition(_driven_daemons_lock)
+_task_daemon_used: dict[tuple[str, ...], float] = {}  # identity -> monotonic time a call last started or ended
+_task_daemon_busy: dict[tuple[str, ...], int] = {}  # identity -> calls in flight
+_task_daemon_reaping: set = set()
+
+
+def _task_daemon_idle_s() -> float:
+    """The longer of ``_TASK_DAEMON_IDLE_S`` and the browser inactivity timeout, so a task's tab lives at
+    least as long as its browser session would."""
+    return max(_TASK_DAEMON_IDLE_S, browser_session.BROWSER_SESSION_INACTIVITY_TIMEOUT)
+
+
+def _ensure_janitor_running() -> None:
+    """Start the browser janitor (idempotent) that stops idle task daemons. ``get_session_info`` starts it,
+    but a route that never builds a session (CDP override, operator BU_CDP_*, a real-profile attach, Browser
+    Use direct cloud) would otherwise leave its task daemons to pile up until exit."""
+    _lazy_call("browser.session_lifecycle", "start_cleanup_thread", None, "browser janitor start failed")
+
+
+def _begin_daemon_call(env: dict, wait_s: float) -> Optional[tuple[str, ...]]:
+    """Register the daemon a call drives; None when its task daemon is still being stopped after
+    ``wait_s``, so the call must not run. A task daemon counts as busy until ``_end_daemon_call``, so the
+    reaper never stops it under a call."""
+    daemon = daemon_identity(env)
+    if _is_task_daemon(daemon):
+        _ensure_janitor_running()
+    with _daemon_cv:
+        if _is_task_daemon(daemon):
+            if not _daemon_cv.wait_for(lambda: daemon not in _task_daemon_reaping, timeout=max(wait_s, 0)):
+                return None
+            _task_daemon_busy[daemon] = _task_daemon_busy.get(daemon, 0) + 1
+            _task_daemon_used[daemon] = time.monotonic()
+        _driven_daemons[daemon] = hermes_home_key()
+    return daemon
+
+
+def _end_daemon_call(daemon: tuple[str, ...]) -> None:
+    with _daemon_cv:
+        if daemon in _task_daemon_busy:
+            _task_daemon_busy[daemon] -= 1
+            if not _task_daemon_busy[daemon]:
+                del _task_daemon_busy[daemon]
+            _task_daemon_used[daemon] = time.monotonic()
+
+
+def _idle_task_daemons(idle_s: float, home_key: Optional[str] = None) -> list:
+    """The task daemons (``home_key``'s when given) no call used for ``idle_s`` and none is running; caller
+    holds ``_daemon_cv``. Drops the bookkeeping of daemons stopped some other way (a swap, a republish,
+    shutdown)."""
+    for daemon in [d for d in _task_daemon_used if d not in _driven_daemons]:
+        del _task_daemon_used[daemon]
+    now = time.monotonic()
+    return sorted(d for d, used in _task_daemon_used.items()
+                  if home_key in (None, _driven_daemons[d]) and now - used >= idle_s and not _task_daemon_busy.get(d))
+
+
+def idle_task_daemon_homes() -> list[str]:
+    """The profile homes owning a task daemon that has sat idle long enough to stop
+    (``reap_idle_task_daemons``)."""
+    with _daemon_cv:
+        return sorted({_driven_daemons[d] for d in _idle_task_daemons(_task_daemon_idle_s())})
+
+
+def reap_idle_task_daemons(home_key: str, idle_s: Optional[float] = None, max_stops: Optional[int] = None) -> None:
+    """Stop ``home_key``'s task daemons idle for ``idle_s`` (default ``_task_daemon_idle_s()``) through
+    the harness's ``--reload``, at most ``max_stops`` of them (the rest wait for the next pass); a later
+    call of that task respawns one. Runs under that profile's scope, which building the harness env needs.
+    One daemon at a time, each re-checked just before its stop: one a call picked up meanwhile keeps
+    running, a call waits for one stop at most, and a shutdown still finds every daemon not yet being
+    stopped (the one in flight finishes in its own process group)."""
+    idle_s = _task_daemon_idle_s() if idle_s is None else idle_s
+    stops = 0
+    while max_stops is None or stops < max_stops:
+        with _daemon_cv:
+            idle = _idle_task_daemons(idle_s, home_key)
+            if not idle:
+                return
+            daemon = idle[0]
+            del _task_daemon_used[daemon]
+            _driven_daemons.pop(daemon, None)
+            _task_daemon_reaping.add(daemon)
+        stops += 1
+        try:
+            _reload_daemons([daemon])
+        finally:
+            with _daemon_cv:
+                _task_daemon_reaping.discard(daemon)
+                _daemon_cv.notify_all()
+
+
 def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, local_sidecar: bool,
                 route_key: str) -> tuple[Optional[str], bool]:
     """``_route_backend`` for one browser_exec call; returns ``(error, runs on the local sidecar)``.
@@ -874,17 +1008,16 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                           "Run `hermes update` to re-sync it.")
 
     env = _base_subprocess_env()
-    if session:
-        if not _SESSION_RE.match(session):
-            return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
-                              "dashes, or underscores (e.g. 'r7k2').")
-        env["BU_NAME"] = session
+    if session and not _SESSION_RE.match(session):
+        return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
+                          "dashes, or underscores (e.g. 'r7k2').")
     env, route_err, local_sidecar, generation = _route_exec_current(
         env, session, task_id, bool(local), local_sidecar, route_key)
     if route_err:
         return tool_error(route_err)
+    daemon_name = _name_exec_daemon(env, session, None if _on_bu_direct_cloud(env) else task_id)
     if local_sidecar:
-        env["BU_NAME"] = _sidecar_daemon_name(session)
+        env["BU_NAME"] = _sidecar_daemon_name(daemon_name)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
@@ -913,17 +1046,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     timeout = _clamp_timeout(timeout_s)
     started = time.time()
 
-    def dispatch() -> dict[str, Any]:
-        _attach_vault_supervisor(env, task_id)
-        with _driven_daemons_lock:
-            daemon = daemon_identity(env)
-            _driven_daemons[daemon] = hermes_home_key()
+    def run_cli_call() -> dict[str, Any]:
         targets_log = _create_targets_log()
         if targets_log:
             env[CREATED_TARGETS_ENV] = targets_log
         # The first call starts the daemon and may run long (navigation, user code): own it as soon as
         # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
-        from agent.periodic_scheduler import schedule
         owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
         try:
             return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
@@ -944,6 +1072,19 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                     cdp_url=env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "",
                 )
             _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
+
+    def dispatch() -> dict[str, Any]:
+        _attach_vault_supervisor(env, task_id)
+        # A call of a task daemon is counted from here to its end, so the idle reaper never stops the daemon
+        # under it; the wait for a stop already under way spends from the call's own timeout.
+        daemon = _begin_daemon_call(env, min(_REAP_WAIT_S, timeout))
+        if daemon is None:
+            return {"error_result": tool_error(
+                "This task's browser daemon is still being stopped after sitting idle; nothing ran. Retry the call.")}
+        try:
+            return run_cli_call()
+        finally:
+            _end_daemon_call(daemon)
 
     if bot_desktop_browser:
         from browser.session import run_fenced

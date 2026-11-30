@@ -35,6 +35,23 @@ def _no_host_browser_use_cli():
 
 
 @pytest.fixture(autouse=True)
+def _no_browser_janitor_thread():
+    """browser_exec starts the browser janitor (orphan reap, idle sweeps) whenever it drives a task
+    daemon; a unit test must not leave that process-wide thread running. Only that hook is stubbed, not
+    the janitor's own ``start_cleanup_thread``, so tests of the lifecycle keep the real one. Tests that
+    exercise the hook restore ``bu_cli._ensure_janitor_running_unpatched`` (the real function)."""
+    try:
+        import tools.browser_use_cli as bu_cli
+    except Exception:
+        yield
+        return
+    if not hasattr(bu_cli, "_ensure_janitor_running_unpatched"):
+        bu_cli._ensure_janitor_running_unpatched = bu_cli._ensure_janitor_running
+    with patch.object(bu_cli, "_ensure_janitor_running", lambda: None):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_chromium_download():
     """A test that reaches the launcher without a fake binary must never start PM's ~170 MB Chromium
     download; the one-shot auto-install is pinned to "declined"."""
