@@ -22,6 +22,9 @@ from hermes_constants import get_hermes_home, reset_hermes_home_override, set_he
 
 logger = logging.getLogger(__name__)
 
+# Each daemon stop is a ``--reload`` of up to ~26 s; the janitor stops at most this many per profile per pass.
+IDLE_DAEMON_STOPS_PER_PASS = 4
+
 
 def _bs():
     from tools import browser_session
@@ -71,10 +74,8 @@ def update_session_activity(cache_key: str) -> None:
 
 
 @contextlib.contextmanager
-def _session_owner_scope(cache_key: str):
-    """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded); the
-    janitor is process-global, so each teardown re-enters ITS profile, never ``os.environ``."""
-    owner_home = _bs()._session_owner_homes.get(cache_key)
+def _home_scope(owner_home: Optional[str]):
+    """Run under ``owner_home``'s Hermes home + secret scope (no-op when None)."""
     if owner_home is None:
         yield
         return
@@ -90,6 +91,14 @@ def _session_owner_scope(cache_key: str):
             reset_secret_scope(secret_token)
     finally:
         reset_hermes_home_override(home_token)
+
+
+@contextlib.contextmanager
+def _session_owner_scope(cache_key: str):
+    """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded); the
+    janitor is process-global, so each teardown re-enters ITS profile, never ``os.environ``."""
+    with _home_scope(_bs()._session_owner_homes.get(cache_key)):
+        yield
 
 
 def _forget_session_tracking(cache_key: str, *, activity: bool = True, session: bool = False) -> None:
@@ -331,6 +340,18 @@ def cleanup_inactive_sessions() -> None:
         _cleanup_one_inactive(key, elapsed)
 
 
+def reap_idle_task_daemons() -> None:
+    """Stop the Browser Use task daemons (one per unnamed ``browser_exec`` task) idle past the inactivity
+    timeout, each profile's under its own scope: building the harness env needs it. At most
+    ``IDLE_DAEMON_STOPS_PER_PASS`` per profile, so one pass never stalls the janitor on a long backlog."""
+    from tools import browser_use_cli
+    for home_key in browser_use_cli.idle_task_daemon_homes():
+        def _stop(home_key=home_key):
+            with _home_scope(home_key):
+                browser_use_cli.reap_idle_task_daemons(home_key, max_stops=IDLE_DAEMON_STOPS_PER_PASS)
+        _best_effort(f"idle task daemon stop for {home_key}", _stop)
+
+
 def _janitor() -> None:
     """Every 30 s: close idle sessions; reap orphans at startup AND every BROWSER_ORPHAN_REAP_INTERVAL."""
     bs = _bs()
@@ -341,6 +362,7 @@ def _janitor() -> None:
             _best_effort("Orphan reap", reap_orphaned_browser_sessions)
         cycle += 1
         _best_effort("Inactive browser cleanup", cleanup_inactive_sessions)
+        _best_effort("Idle task daemon stop", reap_idle_task_daemons)
         for _ in range(30):  # 1 s granularity so stop is quick
             if not bs._cleanup_running:
                 break
