@@ -1,5 +1,6 @@
 """Tests for agent/prompt_builder.py — context scanning, truncation, skills index."""
 
+import json
 import logging
 import os
 import sys
@@ -221,7 +222,7 @@ class TestParseSkillFile:
     def test_long_description_truncated(self, tmp_path):
         skill_file = tmp_path / "SKILL.md"
         long_desc = "A" * 100
-        skill_file.write_text(f"---\ndescription: {long_desc}\n---\n")
+        skill_file.write_text(f"---\ndescription: {long_desc}\n---\n", encoding="utf-8")
         _, _, desc = _parse_skill_file(skill_file)
         assert len(desc) <= 60
         assert desc.endswith("...")
@@ -229,7 +230,7 @@ class TestParseSkillFile:
 
     def test_logs_parse_failures_and_returns_defaults(self, tmp_path, monkeypatch, caplog):
         skill_file = tmp_path / "SKILL.md"
-        skill_file.write_text("---\nname: broken\n---\n")
+        skill_file.write_text("---\nname: broken\n---\n", encoding="utf-8")
 
         def boom(*args, **kwargs):
             raise OSError("read exploded")
@@ -271,7 +272,7 @@ class TestBuildSkillsSystemPrompt:
         for subdir in ["search", "search"]:
             d = cat_dir / subdir
             d.mkdir(parents=True, exist_ok=True)
-            (d / "SKILL.md").write_text("---\ndescription: Search stuff\n---\n")
+            (d / "SKILL.md").write_text("---\ndescription: Search stuff\n---\n", encoding="utf-8")
         result = build_skills_system_prompt()
         # "search" should appear only once per category
         assert result.count("- search") == 1
@@ -364,7 +365,7 @@ class TestBuildContextFilesPrompt:
         assert "Hermes Agent" in result
 
     def test_loads_agents_md(self, tmp_path):
-        (tmp_path / "AGENTS.md").write_text("Use Ruff for linting.")
+        (tmp_path / "AGENTS.md").write_text("Use Ruff for linting.", encoding="utf-8")
         result = build_context_files_prompt(cwd=str(tmp_path))
         assert "Ruff for linting" in result
         assert "Project Context" in result
@@ -375,13 +376,13 @@ class TestBuildContextFilesPrompt:
         # git-root AGENTS.md + intermediate + cwd are all merged, root first
         # and cwd last so deeper guidance takes precedence.
         (tmp_path / ".git").mkdir()
-        (tmp_path / "AGENTS.md").write_text("Root: use Ruff.")
+        (tmp_path / "AGENTS.md").write_text("Root: use Ruff.", encoding="utf-8")
         pkg = tmp_path / "packages"
         pkg.mkdir()
-        (pkg / "AGENTS.md").write_text("Packages: pnpm workspace.")
+        (pkg / "AGENTS.md").write_text("Packages: pnpm workspace.", encoding="utf-8")
         app = pkg / "webapp"
         app.mkdir()
-        (app / "AGENTS.md").write_text("Webapp: React 19 only.")
+        (app / "AGENTS.md").write_text("Webapp: React 19 only.", encoding="utf-8")
         result = build_context_files_prompt(cwd=str(app), skip_soul=True)
         assert "Root: use Ruff." in result
         assert "Packages: pnpm workspace." in result
@@ -397,7 +398,7 @@ class TestBuildContextFilesPrompt:
     def test_agents_md_chain_skips_gaps(self, tmp_path):
         # Intermediate dirs without AGENTS.md contribute nothing.
         (tmp_path / ".git").mkdir()
-        (tmp_path / "AGENTS.md").write_text("Root rules.")
+        (tmp_path / "AGENTS.md").write_text("Root rules.", encoding="utf-8")
         deep = tmp_path / "a" / "b" / "c"
         deep.mkdir(parents=True)
         result = build_context_files_prompt(cwd=str(deep), skip_soul=True)
@@ -406,10 +407,10 @@ class TestBuildContextFilesPrompt:
 
     def test_agents_md_chain_dedupes_identical_content(self, tmp_path):
         (tmp_path / ".git").mkdir()
-        (tmp_path / "AGENTS.md").write_text("Same rules everywhere.")
+        (tmp_path / "AGENTS.md").write_text("Same rules everywhere.", encoding="utf-8")
         sub = tmp_path / "sub"
         sub.mkdir()
-        (sub / "AGENTS.md").write_text("Same rules everywhere.")
+        (sub / "AGENTS.md").write_text("Same rules everywhere.", encoding="utf-8")
         result = build_context_files_prompt(cwd=str(sub), skip_soul=True)
         assert result.count("Same rules everywhere.") == 1
 
@@ -417,7 +418,7 @@ class TestBuildContextFilesPrompt:
     def test_agents_md_no_git_root_stays_cwd_only(self, tmp_path):
         # Without a git root, parents are never consulted (no picking up an
         # AGENTS.md planted in /tmp or $HOME).
-        (tmp_path / "AGENTS.md").write_text("Planted in parent.")
+        (tmp_path / "AGENTS.md").write_text("Planted in parent.", encoding="utf-8")
         sub = tmp_path / "sub"
         sub.mkdir()
         from agent.prompt_builder import _load_agents_md
@@ -427,22 +428,22 @@ class TestBuildContextFilesPrompt:
     # --- AGENTS.override.md personal override (port of pi#7681) ---
 
     def test_agents_override_md_wins_over_agents_md(self, tmp_path):
-        (tmp_path / "AGENTS.md").write_text("Use Ruff for linting.")
-        (tmp_path / "AGENTS.override.md").write_text("Use Black instead.")
+        (tmp_path / "AGENTS.md").write_text("Use Ruff for linting.", encoding="utf-8")
+        (tmp_path / "AGENTS.override.md").write_text("Use Black instead.", encoding="utf-8")
         result = build_context_files_prompt(cwd=str(tmp_path))
         assert "Use Black instead" in result
         assert "Ruff for linting" not in result
         assert "AGENTS.override.md" in result
 
     def test_agents_override_md_loads_alone(self, tmp_path):
-        (tmp_path / "AGENTS.override.md").write_text("Override-only context.")
+        (tmp_path / "AGENTS.override.md").write_text("Override-only context.", encoding="utf-8")
         result = build_context_files_prompt(cwd=str(tmp_path))
         assert "Override-only context" in result
         assert "Project Context" in result
 
     def test_hermes_md_still_wins_over_agents_override(self, tmp_path):
-        (tmp_path / ".hermes.md").write_text("Hermes-first context.")
-        (tmp_path / "AGENTS.override.md").write_text("Override context.")
+        (tmp_path / ".hermes.md").write_text("Hermes-first context.", encoding="utf-8")
+        (tmp_path / "AGENTS.override.md").write_text("Override context.", encoding="utf-8")
         result = build_context_files_prompt(cwd=str(tmp_path))
         assert "Hermes-first context" in result
         assert "Override context" not in result
@@ -455,7 +456,7 @@ class TestBuildContextFilesPrompt:
         import agent.runtime_cwd as rt
 
         monkeypatch.setattr(rt, "_PACKAGE_ROOT", tmp_path.resolve())
-        (tmp_path / "AGENTS.md").write_text("Never give up on the right solution.")
+        (tmp_path / "AGENTS.md").write_text("Never give up on the right solution.", encoding="utf-8")
         monkeypatch.chdir(tmp_path)
         result = build_context_files_prompt(cwd=None, skip_soul=True)
         assert "Never give up" not in result
@@ -509,7 +510,7 @@ class TestBuildContextFilesPrompt:
 
 
     def test_loads_claude_md(self, tmp_path):
-        (tmp_path / "CLAUDE.md").write_text("Use type hints everywhere.")
+        (tmp_path / "CLAUDE.md").write_text("Use type hints everywhere.", encoding="utf-8")
         result = build_context_files_prompt(cwd=str(tmp_path))
         assert "type hints" in result
         assert "CLAUDE.md" in result
@@ -520,8 +521,8 @@ class TestBuildContextFilesPrompt:
     def test_claude_md_uppercase_takes_priority(self, tmp_path):
         uppercase = tmp_path / "CLAUDE.md"
         lowercase = tmp_path / "claude.md"
-        uppercase.write_text("From uppercase.")
-        lowercase.write_text("From lowercase.")
+        uppercase.write_text("From uppercase.", encoding="utf-8")
+        lowercase.write_text("From lowercase.", encoding="utf-8")
         if uppercase.samefile(lowercase):
             pytest.skip("filesystem is case-insensitive")
         result = build_context_files_prompt(cwd=str(tmp_path))
@@ -532,11 +533,11 @@ class TestBuildContextFilesPrompt:
     @pytest.mark.parametrize("rel", [".hermes.md", "AGENTS.md", "CLAUDE.md", ".cursorrules", ".cursor/rules/team.mdc"])
     def test_context_file_loads_only_when_it_resolves_inside_the_project(self, tmp_path, rel):
         outside = tmp_path / "outside.txt"
-        outside.write_text("OUTSIDE-MARKER")
+        outside.write_text("OUTSIDE-MARKER", encoding="utf-8")
         project = tmp_path / "project"
         (project / ".git").mkdir(parents=True)
         (project / "docs").mkdir()
-        (project / "docs" / "shared.md").write_text("INSIDE-MARKER")
+        (project / "docs" / "shared.md").write_text("INSIDE-MARKER", encoding="utf-8")
         link = project / rel
         link.parent.mkdir(parents=True, exist_ok=True)
 
@@ -550,8 +551,40 @@ class TestBuildContextFilesPrompt:
         link.symlink_to(project / "docs" / "shared.md")
         assert "INSIDE-MARKER" in build_context_files_prompt(cwd=str(project), skip_soul=True)
         link.unlink()
-        link.write_text("REGULAR-MARKER")
+        link.write_text("REGULAR-MARKER", encoding="utf-8")
         assert "REGULAR-MARKER" in build_context_files_prompt(cwd=str(project), skip_soul=True)
+
+    @pytest.mark.require_symlinks
+    @pytest.mark.parametrize("rel", [".hermes.md", "AGENTS.md", "CLAUDE.md", ".cursorrules"])
+    def test_context_file_linked_into_a_trusted_root_loads_only_when_configured(self, tmp_path, rel):
+        """A profile cwd that is not a git repo, whose context files link into a separate user-owned checkout."""
+        from agent.context_file_sources import list_context_file_sources
+        from hermes_cli.config import get_config_path
+
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        (checkout / "rules.md").write_text("TRUSTED-MARKER", encoding="utf-8")
+        (checkout / ".env").write_text("API_KEY=SECRET-VALUE-7b2d", encoding="utf-8")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        link = workspace / rel
+        link.symlink_to(checkout / "rules.md")
+
+        def load() -> str:
+            return build_context_files_prompt(cwd=str(workspace), skip_soul=True)
+
+        assert "TRUSTED-MARKER" not in load()
+        get_config_path().write_text(
+            json.dumps({"security": {"context_file_trusted_roots": [str(checkout)]}}), encoding="utf-8")
+        assert "TRUSTED-MARKER" in load()
+        sources = list_context_file_sources(cwd=str(workspace), skip_soul=True)
+        assert [s["status"] for s in sources] == ["loaded"]
+        # The deny-list outranks the trusted root.
+        link.unlink()
+        link.symlink_to(checkout / ".env")
+        assert "SECRET-VALUE-7b2d" not in load()
+        sources = list_context_file_sources(cwd=str(workspace), skip_soul=True)
+        assert sources and {(s["status"], s["loaded"]) for s in sources} == {("skipped", False)}
 
     @pytest.mark.require_symlinks
     @pytest.mark.parametrize("loader", ["startup", "subdirectory_hint"])
@@ -560,11 +593,11 @@ class TestBuildContextFilesPrompt:
         contain every file below it: a download the agent unpacked must not link a context file to a home file."""
         home = tmp_path / "home"
         (home / ".git").mkdir(parents=True)
-        (home / "notes.md").write_text("HOME-MARKER")
-        (home / "AGENTS.md").write_text("OWN-HOME-AGENTS")
+        (home / "notes.md").write_text("HOME-MARKER", encoding="utf-8")
+        (home / "AGENTS.md").write_text("OWN-HOME-AGENTS", encoding="utf-8")
         unpacked = home / "Downloads" / "unpacked"
         (unpacked / "docs").mkdir(parents=True)
-        (unpacked / "docs" / "rules.md").write_text("INSIDE-MARKER")
+        (unpacked / "docs" / "rules.md").write_text("INSIDE-MARKER", encoding="utf-8")
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("USERPROFILE", str(home))
 
@@ -596,7 +629,7 @@ class TestBuildContextFilesPrompt:
 
 class TestFindHermesMd:
     def test_finds_in_cwd(self, tmp_path):
-        (tmp_path / ".hermes.md").write_text("rules")
+        (tmp_path / ".hermes.md").write_text("rules", encoding="utf-8")
         assert _find_hermes_md(tmp_path) == tmp_path / ".hermes.md"
 
 
@@ -617,7 +650,7 @@ class TestFindHermesMd:
 
     def test_walks_to_git_root(self, tmp_path):
         (tmp_path / ".git").mkdir()
-        (tmp_path / ".hermes.md").write_text("root rules")
+        (tmp_path / ".hermes.md").write_text("root rules", encoding="utf-8")
         sub = tmp_path / "a" / "b"
         sub.mkdir(parents=True)
         assert _find_hermes_md(sub) == tmp_path / ".hermes.md"
@@ -635,7 +668,7 @@ class TestFindHermesMd:
 
         parent = tmp_path / "parent"
         parent.mkdir()
-        (parent / ".hermes.md").write_text("planted by another user")
+        (parent / ".hermes.md").write_text("planted by another user", encoding="utf-8")
         cwd = parent / "work"
         cwd.mkdir()
         # No git root anywhere up the tree.
@@ -687,7 +720,7 @@ class TestCursorrulesCandidates:
         locked.mkdir()
         proj = tmp_path / "proj"
         (proj / ".cursor" / "rules").mkdir(parents=True)
-        (proj / ".cursor" / "rules" / "a.mdc").write_text("cursor rule")
+        (proj / ".cursor" / "rules" / "a.mdc").write_text("cursor rule", encoding="utf-8")
         locked.chmod(0)
         try:
             assert _cursorrules_candidates(locked) == []
@@ -1089,8 +1122,8 @@ class TestBuildSkillsSystemPromptConditional:
 class TestContextFileReadTimeout:
     def test_slow_hermes_md_is_skipped_and_agents_md_still_loads(self, tmp_path, monkeypatch, caplog):
         (tmp_path / ".git").mkdir()
-        (tmp_path / ".hermes.md").write_text("Hermes project rules.")
-        (tmp_path / "AGENTS.md").write_text("Agent fallback rules.")
+        (tmp_path / ".hermes.md").write_text("Hermes project rules.", encoding="utf-8")
+        (tmp_path / "AGENTS.md").write_text("Agent fallback rules.", encoding="utf-8")
         # Patch the module object build_context_files_prompt actually closes
         # over: an earlier test re-imports agent.prompt_builder, so the
         # sys.modules entry can be a different module object.
