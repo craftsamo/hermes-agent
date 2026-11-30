@@ -1,5 +1,6 @@
 """Tests for progressive subdirectory hint discovery."""
 
+import json
 import time
 
 import pytest
@@ -8,7 +9,8 @@ from unittest.mock import patch
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from agent.prompt_builder import drain_truncation_warnings
-from agent.subdirectory_hints import SubdirectoryHintTracker
+from agent.subdirectory_hints import SubdirectoryHintTracker, _resolved_hint_target, _trusted_context_roots
+from hermes_cli.config import get_config_path
 
 
 @pytest.fixture
@@ -411,6 +413,82 @@ class TestSymlinkedHintTargets:
         assert result is not None and "Shared in-tree instructions" in result
         result = tracker.check_tool_call("read_file", {"path": str(plain / "f.py")})
         assert result is not None and "Legit subdirectory rules" in result
+
+
+def _trust_roots(*roots) -> None:
+    """Write ``security.context_file_trusted_roots`` into the test's config.yaml (JSON is valid YAML)."""
+    get_config_path().write_text(json.dumps({"security": {"context_file_trusted_roots": list(roots)}}), encoding="utf-8")
+
+
+@pytest.mark.require_symlinks
+class TestTrustedContextRoots:
+    """``security.context_file_trusted_roots`` widens the containment a hint file's resolved target may sit in
+    (a context file linked into a user-owned checkout); it never waives the read deny-list."""
+
+    @pytest.fixture
+    def linked(self, tmp_path):
+        """A workspace whose ``sub/AGENTS.md`` is a symlink into a separate checkout."""
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        (checkout / "AGENTS.md").write_text("TRUSTED-MARKER", encoding="utf-8")
+        workspace = tmp_path / "workspace"
+        sub = workspace / "sub"
+        sub.mkdir(parents=True)
+        (sub / "AGENTS.md").symlink_to(checkout / "AGENTS.md")
+        return workspace, sub, checkout
+
+    @staticmethod
+    def _hint(workspace, sub) -> str:
+        return SubdirectoryHintTracker(working_dir=str(workspace)).check_tool_call(
+            "read_file", {"path": str(sub / "f.py")}) or ""
+
+    def test_link_into_a_trusted_root_loads_only_when_configured(self, linked):
+        workspace, sub, checkout = linked
+        assert "TRUSTED-MARKER" not in self._hint(workspace, sub)
+        _trust_roots(str(checkout))
+        assert "TRUSTED-MARKER" in self._hint(workspace, sub)
+
+    def test_a_trusted_root_never_waives_the_deny_list(self, linked):
+        workspace, sub, checkout = linked
+        (checkout / ".env").write_text("API_KEY=SECRET-VALUE-7b2d", encoding="utf-8")
+        envlink = workspace / "envlink"
+        envlink.mkdir()
+        (envlink / "AGENTS.md").symlink_to(checkout / ".env")
+        _trust_roots(str(checkout))
+
+        assert _resolved_hint_target(envlink / "AGENTS.md", workspace.resolve()) is None
+        assert "SECRET-VALUE-7b2d" not in self._hint(workspace, envlink)
+        assert "TRUSTED-MARKER" in self._hint(workspace, sub)
+
+    def test_a_trusted_root_only_covers_its_own_tree(self, linked, tmp_path):
+        workspace, sub, _checkout = linked
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        _trust_roots(str(elsewhere))
+        assert "TRUSTED-MARKER" not in self._hint(workspace, sub)
+
+    def test_tilde_entry_is_expanded(self, linked, tmp_path, monkeypatch):
+        workspace, sub, checkout = linked
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        _trust_roots("~/checkout")
+        assert _trusted_context_roots() == [checkout.resolve()]
+        assert "TRUSTED-MARKER" in self._hint(workspace, sub)
+
+    def test_invalid_entries_are_ignored(self, linked, tmp_path, monkeypatch):
+        workspace, sub, checkout = linked
+        monkeypatch.chdir(tmp_path)  # "checkout" would resolve here if a relative entry were honoured
+        _trust_roots(5, None, "", "  ", ["nested"], "checkout", "./checkout", str(tmp_path / "missing"),
+                     str(checkout / "AGENTS.md"), "~no-such-user-9f3a/checkout")
+        assert _trusted_context_roots() == []
+        assert "TRUSTED-MARKER" not in self._hint(workspace, sub)
+
+    def test_malformed_setting_is_ignored(self, linked):
+        workspace, sub, checkout = linked
+        get_config_path().write_text(
+            json.dumps({"security": {"context_file_trusted_roots": str(checkout)}}), encoding="utf-8")
+        assert _trusted_context_roots() == []
+        assert "TRUSTED-MARKER" not in self._hint(workspace, sub)
 
 
 class TestHomeWorkingDirGuard:

@@ -69,7 +69,8 @@ Adding one: register in that table (no `if name == ...` chain); `tools/todo_tool
 - **Context files** (`agent/prompt_builder.py`) load from the CWD only at startup and are capped
   (`CONTEXT_FILE_MAX_CHARS` / dynamic cap from the context window / `context_file_max_chars`).
   Never load an install-tree `AGENTS.md` as project context (PR #64611); subdirectory hints reject
-  paths outside the working dir so `~/.codex/AGENTS.md` / `~/.claude/CLAUDE.md` never mix in.
+  paths outside the working dir so `~/.codex/AGENTS.md` / `~/.claude/CLAUDE.md` never mix in (only
+  `security.context_file_trusted_roots` widens that, and never past the read deny-list).
 - **`_last_resolved_tool_names` is a process-global in `model_tools.py`.** `_run_single_child()`
   in `tools/delegate_tool.py` saves/restores it around subagent execution; code reading it may see
   a temporarily stale value during child runs.
