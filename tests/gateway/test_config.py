@@ -36,7 +36,9 @@ def test_a_malformed_legacy_extra_does_not_discard_yaml_switches(tmp_path, monke
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "discord-token")
     telegram = {"enabled": True, "token": "legacy", "extra": legacy_extra}
-    (tmp_path / "gateway.json").write_text(json.dumps({"platforms": {"telegram": telegram}}))
+    (tmp_path / "gateway.json").write_text(
+        json.dumps({"platforms": {"telegram": telegram}}), encoding="utf-8"
+    )
     (tmp_path / "config.yaml").write_text(json.dumps({"platforms": {
         "telegram": {"enabled": False, "extra": {}}, "discord": {"enabled": False},
     }}))
@@ -1073,6 +1075,29 @@ class TestLoadGatewayConfig:
             "require_mention configured under platforms.telegram must be "
             "bridged into PlatformConfig.extra by the shared-key loop"
         )
+
+    def test_bridges_telegram_channel_skill_bindings_from_config_yaml(
+        self, tmp_path, monkeypatch
+    ):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        config_path = hermes_home / "config.yaml"
+        config_path.write_text(
+            "telegram:\n"
+            "  channel_skill_bindings:\n"
+            '    - id: "789"\n'
+            "      skills:\n"
+            "        - orchestration\n",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        config = load_gateway_config()
+
+        assert config.platforms[Platform.TELEGRAM].extra[
+            "channel_skill_bindings"
+        ] == [{"id": "789", "skills": ["orchestration"]}]
 
 
     def test_bridges_unauthorized_dm_behavior_from_config_yaml(self, tmp_path, monkeypatch):
