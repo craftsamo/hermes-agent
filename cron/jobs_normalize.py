@@ -14,6 +14,13 @@ def _normalize_base_url(value: Any) -> Optional[str]:
     return _normalize_job_optional_text(value, strip_trailing_slash=True)
 
 
+def _normalize_thread_title(value: Any) -> Optional[str]:
+    """One-line thread title (whitespace collapsed), or None when unset or blank."""
+    if not value:
+        return None
+    return " ".join(str(value).split()) or None
+
+
 def _normalize_str_list(items: Any) -> Optional[list[str]]:
     """Non-blank stripped items of *items*, or None when nothing remains."""
     return [str(j).strip() for j in items if str(j).strip()] or None

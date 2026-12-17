@@ -22,6 +22,12 @@ from gateway.inbound_reply_context import record_cron_delivery, recording_cron_d
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
+from cron.scheduler_outward_text import (
+    cron_display_name as _cron_display_name,
+    cron_thread_title as _cron_thread_title,
+    redact_cron_payload as _redact_cron_payload,
+    split_title_marker as _split_title_marker,
+)
 
 
 # Log-record parity with the origin module.
@@ -183,33 +189,6 @@ def _inchannel_seed_allowed(*, is_dm: bool, user_id: Optional[str]) -> bool:
     return bool(is_dm or user_id)
 
 
-def _redact_cron_payload(text: str, what: str) -> str:
-    """Fail-closed secret redaction for anything a cron job emits outward.
-
-    Every outward lane — chat message, session mirror, bot-chat turn — must apply the same policy,
-    so the policy lives in one place. ``force=True`` because this is a safety boundary, not
-    logging: the ``security.redact_secrets`` preference governs how much is scrubbed from the
-    user's own logs and must not be able to turn scrubbing off on the way out to a chat (same
-    reasoning as ``agent/subagents/live_log.py``). Empty input is returned as-is; any failure
-    inside the redactor replaces the payload entirely rather than letting an unscanned value out.
-    """
-    if not text:
-        return text
-    try:
-        from agent.redact import redact_sensitive_text
-        return redact_sensitive_text(text, force=True)
-    except Exception as e:
-        logger.warning("Failed to redact secrets from cron %s: %s", what, e)
-        return "[REDACTED - redaction failed]"
-
-
-def _cron_display_name(job: dict) -> str:
-    """Job name/id as it appears in outward-facing text. The mirror sinks and the thread title
-    splice the job *name* around the redacted payload, and the name is user-controlled config — a
-    name embedding a credential would re-leak it next to the scrubbed body."""
-    return _redact_cron_payload(job.get("name") or job.get("id", "cron"), "job name")
-
-
 def _cron_mirror_message(job: dict, text: str) -> str:
     return f"[Cron delivery: {_cron_display_name(job)}]\n{text}"
 
@@ -261,13 +240,16 @@ def _maybe_mirror_cron_delivery(
 _THREAD_REPLY_CHAT_TYPE = {"slack": "group", "matrix": "group", "telegram": "group"}
 
 
-def _open_continuable_cron_thread(job: dict, adapter, chat_id: str, loop) -> Optional[str]:
-    """Open a thread for a continuable cron job via ``adapter.create_handoff_thread``. Returns the
-    thread_id, or ``None`` (no thread primitive / failed) = caller falls back to the DM mirror."""
+def _open_continuable_cron_thread(
+    job: dict, adapter, chat_id: str, loop, run_title: Optional[str] = None,
+) -> Optional[str]:
+    """Open a thread for a continuable cron job via ``adapter.create_handoff_thread``, named by
+    ``_cron_thread_title``. Returns the thread_id, or ``None`` (no thread primitive / failed) =
+    caller falls back to the DM mirror."""
     create_thread = getattr(adapter, "create_handoff_thread", None)
     if not callable(create_thread) or loop is None:
         return None
-    thread_name = f"Hermes — {_cron_display_name(job)}"
+    thread_name = _cron_thread_title(job, run_title)
     try:
         from agent.async_utils import safe_schedule_threadsafe
         coro = create_thread(str(chat_id), thread_name)
@@ -1668,10 +1650,11 @@ def _deliver_standalone(
 
 def _prepare_target_delivery(
     job: dict, target: dict, *, adapters, loop, config, notify_delivery: bool, mirror_enabled: bool,
-    mirror_text: str, delivery_errors: list,
+    mirror_text: str, delivery_errors: list, run_title: Optional[str] = None,
 ) -> Optional[_TargetDelivery]:
     """Per-target prologue of ``_deliver_result``: origin/mirror/in_channel gates, transport
-    resolution, continuable-thread open. None (error noted in ``delivery_errors``) if unservable."""
+    resolution, continuable-thread open (named by the run's ``run_title`` when it gave one).
+    None (error noted in ``delivery_errors``) if unservable."""
     from gateway.config import Platform
     platform_name = target["platform"]
     chat_id = target["chat_id"]
@@ -1762,7 +1745,7 @@ def _prepare_target_delivery(
             origin_target and _origin_thread_is(job, thread_id) and _fresh_thread_overrides_origin_topic(pconfig)))
     ):
         opened_thread_id = _open_continuable_cron_thread(
-            job, runtime_adapter, chat_id, loop) or None
+            job, runtime_adapter, chat_id, loop, run_title) or None
         if opened_thread_id:
             thread_id = opened_thread_id
     return _TargetDelivery(
@@ -1828,7 +1811,6 @@ def _deliver_result(
             outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None
         _record_delivery_verification(job, [])
         return outcome
-
     # Restart-safe workers have no live gateway adapters: hand the send back through a durable
     # queue so the current or replacement gateway performs it with relay/E2EE parity. The execution
     # id is the idempotency key (the queue never retries an uncertain claimed send). Match on THIS
@@ -1840,6 +1822,7 @@ def _deliver_result(
             and any(target["platform"] not in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM) for target in targets)):
         from cron.delivery_queue import enqueue_worker_delivery, get_status
         _record_delivery_verification(job, [])
+        # The unsplit ``content``: the gateway strips the [TITLE: …] marker when it drains the queue.
         error = enqueue_worker_delivery(
             external_execution, job, content, for_failure=for_failure, target_count=len(targets))
         delivery_status = get_status(external_execution)
@@ -1849,6 +1832,9 @@ def _deliver_result(
         refreshed = get_job(job["id"]) or {}
         job["last_delivery_queued"] = refreshed.get("last_delivery_queued")
         return error
+
+    # The run may title the thread its brief opens; the marker never reaches the chat.
+    content, run_title = _split_title_marker(content)
 
     from gateway.config import load_gateway_config
 
@@ -1963,7 +1949,8 @@ def _deliver_result(
         t = _prepare_target_delivery(
             job, target, adapters=adapters, loop=loop, config=config,
             notify_delivery=notify_delivery,
-            mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors)
+            mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors,
+            run_title=run_title)
         if t is None:
             continue
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
