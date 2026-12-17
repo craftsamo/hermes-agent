@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- local patches add their config keys here, the one defaults table the loader reads
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -450,6 +451,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # agent the wrong identity. A pin naming a missing directory never falls back to another
         # profile: the session gets a fresh browser without the user's logins.
         "real_profile_pin": "",
+        # Launch the real-profile snapshot with THIS executable instead of the detected browser's
+        # own binary. macOS: LaunchServices treats every process out of one app bundle as one app,
+        # so while the headless snapshot browser from /Applications/<Browser>.app is alive a Dock /
+        # Spotlight launch only activates it and the everyday browser cannot be opened. Point this
+        # at an APFS clone of the bundle (`cp -Rc`, signature untouched) at another path: no shared
+        # identity, and Keychain-encrypted cookies still decrypt (the Safe Storage ACL matches on
+        # bundle id + team, not path). A path that is not an executable FAILS CLOSED.
+        "real_profile_binary": "",
         # CDP supervisor: dialog + frame detection over a persistent WebSocket; active only with a
         # CDP-capable backend (Browserbase, or local Chrome via /browser connect). See
         # apps/docs/content/en/developer-guide/browser-supervisor.md.
