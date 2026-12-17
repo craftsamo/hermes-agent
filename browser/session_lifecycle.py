@@ -17,13 +17,13 @@ import threading
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Optional
 
 from agent.proxy_bypass import loopback_connect_kwargs
+from agent.runtime_scope import bind_profile_scope
 from browser import session_cdp as _session_cdp
 from browser.supervisor import SUPERVISOR_REGISTRY
-from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_hermes_home
 from tools import browser_harness_dirs
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 MAX_SHARED_BROWSER_TABS = 20
 SHARED_TAB_IDLE_TIMEOUT_S = 1800.0
 _TAB_CDP_TIMEOUT_S = 3.0
+# Each daemon stop is a ``--reload`` of up to ~26 s; the janitor stops at most this many per profile per pass.
+IDLE_DAEMON_STOPS_PER_PASS = 4
 
 _tab_state_lock = threading.Lock()
 _shared_tab_activity: dict[str, dict[str, float]] = {}  # launcher_key -> {hermes_target_id: last_active_monotonic}
@@ -126,22 +128,18 @@ def update_session_activity(cache_key: str) -> None:
 def _session_owner_scope(cache_key: str):
     """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded); the
     janitor is process-global, so each teardown re-enters ITS profile, never ``os.environ``."""
-    owner_home = _bs()._session_owner_homes.get(cache_key)
+    with _home_scope(_bs()._session_owner_homes.get(cache_key)):
+        yield
+
+
+@contextlib.contextmanager
+def _home_scope(owner_home: Optional[str]):
+    """Run under ``owner_home``'s Hermes home + secret scope (no-op when None)."""
     if owner_home is None:
         yield
         return
-    from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
-    from hermes_cli.env_loader import hydrate_profile_secret_sources
-    home_token = set_hermes_home_override(owner_home)
-    try:
-        hydrate_profile_secret_sources(Path(owner_home))
-        secret_token = set_secret_scope(build_profile_secret_scope(Path(owner_home)), profile_home=owner_home)
-        try:
-            yield
-        finally:
-            reset_secret_scope(secret_token)
-    finally:
-        reset_hermes_home_override(home_token)
+    with bind_profile_scope(owner_home):
+        yield
 
 
 def _forget_session_tracking(cache_key: str, *, activity: bool = True, session: bool = False) -> None:
@@ -733,6 +731,18 @@ def cleanup_inactive_sessions() -> None:
     _best_effort("Shared browser tab sweep", _sweep_shared_browser_tabs)
 
 
+def reap_idle_task_daemons() -> None:
+    """Stop the Browser Use task daemons (one per unnamed ``browser_exec`` task) idle past the inactivity
+    timeout, each profile's under its own scope: building the harness env needs it. At most
+    ``IDLE_DAEMON_STOPS_PER_PASS`` per profile, so one pass never stalls the janitor on a long backlog."""
+    bu_cli = _bu_cli()
+    for home_key in bu_cli.idle_task_daemon_homes():
+        def _stop(home_key=home_key):
+            with _home_scope(home_key):
+                bu_cli.reap_idle_task_daemons(home_key, max_stops=IDLE_DAEMON_STOPS_PER_PASS)
+        _best_effort(f"idle task daemon stop for {home_key}", _stop)
+
+
 def _janitor() -> None:
     """Every 30 s: close idle sessions; reap orphans at startup AND every BROWSER_ORPHAN_REAP_INTERVAL."""
     bs = _bs()
@@ -743,6 +753,7 @@ def _janitor() -> None:
             _best_effort("Orphan reap", reap_orphaned_browser_sessions)
         cycle += 1
         _best_effort("Inactive browser cleanup", cleanup_inactive_sessions)
+        _best_effort("Idle task daemon stop", reap_idle_task_daemons)
         for _ in range(30):  # 1 s granularity so stop is quick
             if not bs._cleanup_running:
                 break
