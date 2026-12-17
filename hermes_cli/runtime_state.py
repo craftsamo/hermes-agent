@@ -20,6 +20,7 @@ from pm.environments import dependency_home_root, install_state_dir, runtime_fac
 # (tests/compat/old_updater_surface.json). New code imports the pm.filesystem names.
 from pm.filesystem import (
     durable_write_bytes as _atomic_bytes,
+    external_link_target,
     file_digest as _digest,
     lock_fd as _lock,
     lock_matches_path,
@@ -129,7 +130,40 @@ def config_write_locks(configs: Iterable[Path]):
         yield
 
 
-def _rollback_configs(configs: list[tuple[Path, bytes | None, str | None]]) -> None:
+def _require_bound_target(config: Path, target: Path) -> None:
+    """Refuse unless *config* still links to *target*, the file publication wrote through it."""
+    try:
+        live = external_link_target(config, dependency_home_root().resolve())
+    except ValueError:
+        live = None
+    if live != target:
+        raise ValueError(f"{config} no longer links to {target}; preserve it for manual recovery")
+
+
+def _require_recorded_topology(modes: dict[Path, str | None], targets: dict[Path, Path]) -> None:
+    """Refuse a rollback whose journal does not describe a config symlink; never infer where to write.
+
+    A written-through entry names its *target* and a replaced link says ``replace``: both are restored
+    as recorded. A plain file (``in_place``) that is a link now changed after journaling, and an entry
+    with no mode (a journal written before entries said what they did) cannot say what a link meant.
+    """
+    for config, mode in modes.items():
+        if config in targets or mode == "replace" or not config.is_symlink():
+            continue
+        if mode == "in_place":
+            raise ValueError(f"{config} was a plain file when publication began and is a symlink now; "
+                             "preserve it for manual recovery")
+        raise ValueError(f"ambiguous legacy journal: {config} is a symlink and the journal does not say what "
+                         "publication did to it; resolve by hand")
+
+
+def _rollback_configs(configs: list[tuple[Path, bytes | None, str | None]],
+                      targets: dict[Path, Path] | None = None,
+                      modes: dict[Path, str | None] | None = None) -> None:
+    targets = targets or {}
+    # A moved link leaves the published bytes in the old target: leave it all for a person.
+    for config, target in targets.items():
+        _require_bound_target(config, target)
     rollback = []
     for config, previous, after in configs:
         current = _digest(config)
@@ -138,20 +172,35 @@ def _rollback_configs(configs: list[tuple[Path, bytes | None, str | None]]) -> N
             raise ValueError("config changed after publication began; preserve it for manual recovery")
         if current != prior:
             rollback.append((config, previous, after))
+    # Only an entry that needs a write must say what its link meant; an untouched one is left as it is.
+    _require_recorded_topology({config: (modes or {}).get(config) for config, _, _ in rollback}, targets)
     # Untouched (possibly read-only) homes need no lock file. Check every target again after waiting.
     with config_write_locks(config for config, _, _ in rollback):
-        restore_configs_locked(rollback)
+        restore_configs_locked(rollback, targets)
 
 
-def restore_configs_locked(rollback: list[tuple[Path, bytes | None, str | None]]) -> None:
-    """Undo only our own writes while still holding every affected config lock."""
+def restore_configs_locked(rollback: list[tuple[Path, bytes | None, str | None]],
+                           targets: dict[Path, Path] | None = None) -> None:
+    """Undo only our own writes while still holding every affected config lock.
+
+    *targets* maps a config that publication wrote through an external link to the file it wrote: that
+    file is restored, and only while the link still resolves to it.
+    """
+    targets = targets or {}
+    for config, previous, _ in rollback:
+        if config in targets:
+            # Publication refuses a dangling link and recovery a target entry without bytes: never reached.
+            if previous is None:
+                raise ValueError(f"{config} links to {targets[config]} with nothing to restore there; "
+                                 "preserve it for manual recovery")
+            _require_bound_target(config, targets[config])
     if any(_digest(config) != after for config, _, after in rollback):
         raise ValueError("config changed during rollback; preserve it for manual recovery")
     for config, previous, _ in rollback:
         if previous is None:
             config.unlink(missing_ok=True)
         else:
-            _atomic_bytes(config, previous)
+            _atomic_bytes(targets.get(config, config), previous)
 
 
 def recover_publication(project: Path) -> None:
@@ -168,14 +217,28 @@ def recover_publication(project: Path) -> None:
         # One row may carry several configs (a plugin eviction edits every home that enables it).
         entries = row["configs"] if "configs" in row else [row]
         configs = []
+        targets: dict[Path, Path] = {}
+        modes: dict[Path, str | None] = {}
+        state = dependency_home_root().resolve()
+        # Structure only: whether a rollback runs is decided before any live link is read.
         for entry in entries:
             config = Path(entry["config"])
-            if config.name != "config.yaml" or not config.resolve().is_relative_to(dependency_home_root().resolve()):
+            # The home must be ours; the config may be a link, which a rollback judges once it runs.
+            if config.name != "config.yaml" or not config.parent.resolve().is_relative_to(state):
                 raise ValueError("config path is outside Hermes state")
             previous = base64.b64decode(entry["previous"], validate=True) if entry["previous"] is not None else None
+            mode = entry.get("mode")
+            if entry.get("target") is not None:
+                target = Path(entry["target"])
+                if mode is not None or not target.is_absolute() or target.is_relative_to(state) or previous is None:
+                    raise ValueError("config target is inside Hermes state, has no previous bytes or names a mode")
+                targets[config] = target
+            elif mode not in (None, "replace", "in_place"):
+                raise ValueError(f"unknown config publication mode: {mode!r}")
+            modes[config] = mode
             configs.append((config, previous, entry.get("config_after")))
         if not row.get("committed") and _digest(runtime_facts_path(project)) == row["facts_before"]:
-            _rollback_configs(configs)
+            _rollback_configs(configs, targets, modes)
         journal.unlink()
     except (ValueError, KeyError, TypeError, OSError) as exc:
         raise RuntimeError(f"cannot recover dependency publication: {journal}: {exc}") from exc
