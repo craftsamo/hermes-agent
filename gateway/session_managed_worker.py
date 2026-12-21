@@ -15,6 +15,7 @@ import sys
 import time
 
 from agent.managed_worker import ACTIVITY_FRAME, accept_result, activity_interval, encode_frame, read_frame
+from gateway.session_display import plugin_notice_payload
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 
@@ -81,7 +82,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         'yolo': _session_yolo(authority, live.route, policy),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
-        **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
+        **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {}),
+        # Derived here from the committed row (plugin producer + hidden display): the child cannot see either.
+        **({'plugin_notice_v1': True} if plugin_notice_payload(row['payload']) else {})})
     from gateway.session_worker_construct import construct_inputs
     request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
@@ -136,13 +139,14 @@ def worker_turn_scope(frame):
     never park a prompt, the session's current YOLO governs this child and a HUD / live-voice /
     voice turn reaches the model as it does in process. Frames without it bind nothing."""
     from gateway.session_finite import finite_turn_scope
-    from gateway.session_display import display_turn_scope, restore_display
+    from gateway.session_display import HIDDEN, display_turn_scope, restore_display
     from gateway.session_surface import restore_surface, surface_turn_scope
     turn = json.loads(frame['policy'].get('request_json') or '{}').get('turn_v1')
     if turn is None:
         yield
         return
-    flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1')} if isinstance(turn, dict) else None
+    flags = ({k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1', 'plugin_notice_v1')}
+             if isinstance(turn, dict) else None)
     if (flags is None or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched'}
             or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
             or flags.get('hermes_launched') is False):
@@ -152,12 +156,16 @@ def worker_turn_scope(frame):
         display = restore_display(turn['display_v1']) if 'display_v1' in turn else None
     except AuthorityRefusal as exc:
         raise ValueError('invalid_managed_worker_bootstrap') from exc
+    plugin_notice = 'plugin_notice_v1' in turn
+    # The marker rides only a hidden presentation: it never stands alone.
+    if plugin_notice and (turn['plugin_notice_v1'] is not True or (display or {}).get('kind') != HIDDEN):
+        raise ValueError('invalid_managed_worker_bootstrap')
     if turn['yolo']:
         from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
-            display_turn_scope(frame['scope']['execution_id'], display):
+            display_turn_scope(frame['scope']['execution_id'], display, plugin_notice=plugin_notice):
         yield
 
 

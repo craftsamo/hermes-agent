@@ -21,15 +21,20 @@ _TUI_INJECT_OWNER = object()
 _atexit_registered = False
 
 
-def inject_tui_session_message(*, session_key: str, content: str, plugin_id: str = "") -> bool:
+def inject_tui_session_message(
+    *, session_key: str, content: str, plugin_id: str = "", display_kind: str | None = None,
+) -> bool:
     """Queue *content* on the live session whose ``session_key`` matches.
 
     Returns False when this process has no such session, so the caller can fall
     through to the messaging-gateway slot. Never reroutes to a different session.
     A busy session only queues (a notice must not cancel in-flight work). An idle
     session drains so the queued prompt starts a turn.
+
+    A hidden presentation (``display_kind="hidden"``) is refused on a live session
+    here: this host's prompt queue and replay carry visible prompts only, and a
+    refusal beats showing a machine notice to the person.
     """
-    del plugin_id  # accepted so the host matches the gateway injector kwargs
     if not isinstance(session_key, str) or not session_key:
         return False
     if not isinstance(content, str) or not content.strip():
@@ -49,6 +54,10 @@ def inject_tui_session_message(*, session_key: str, content: str, plugin_id: str
     if session.get("lazy") or session.get("_closing") or session.get("_finalized"):
         return False
     if session.get("history_lock") is None:
+        return False
+    if display_kind is not None:
+        logger.warning("inject_message: the TUI host cannot hide a prompt (display_kind=%r, plugin %s); "  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                       "nothing was queued", display_kind, plugin_id)
         return False
     with session["history_lock"]:
         queued = session.get("queued_prompt") or {}

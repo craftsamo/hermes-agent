@@ -14,10 +14,12 @@ import asyncio
 from dataclasses import asdict
 from functools import partial
 
+from gateway.session_display import HIDDEN
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import QueuedReplacement, steer_replayed
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
+from session_rules.automation import automation_descriptor
 
 # A steer carries plain text and its presentation only. Attachments, finite runs, classic-CLI turns,
 # native envelopes and automation rows are whole turns: neither verb may drop what they carry.
@@ -63,6 +65,13 @@ def queued_controls(authority, row):
             or not _interactive(authority, row['target_session_id'])):
         return []
     return ['steer', 'replace']
+
+
+def public_pending_text(payload, text):
+    """*text* as a pending receipt shows it: empty for a hidden producer notice (a plugin's), which is
+    nobody's to read. A Desktop composer's own hidden send carries no automation descriptor and keeps it."""
+    hidden = (payload.get('display_v1') or {}).get('kind') == HIDDEN
+    return '' if hidden and automation_descriptor(payload) else text
 
 
 def pending_rows(authority, ref):

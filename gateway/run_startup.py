@@ -38,6 +38,7 @@ from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
 from gateway.shutdown_watchdog import (
     DEFAULT_HEARTBEAT_INTERVAL_S, loop_heartbeat_forever,
 )
+from session_rules.machinery_kind import effective_machinery_kind
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
@@ -816,7 +817,9 @@ class GatewayStartupMixin:
                 or (coerce_epoch(last.get("timestamp")) or 0) < started):
             return None
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})
-        if is_machinery_display_kind(prompt.get("display_kind")):
+        # Judged from the stored row alone: a plugin notice persists ``hidden`` plus its marker.
+        prompt_kind = effective_machinery_kind(prompt.get("display_kind"), prompt.get("display_metadata"))
+        if is_machinery_display_kind(prompt_kind):
             try:  # the owning profile's display policy, as the adapter reads it at delivery
                 scope = self._media_delivery_scope_for_source(origin)
             except Exception:
@@ -831,7 +834,7 @@ class GatewayStartupMixin:
                              and decision.get("timestamp") == last.get("timestamp")
                              and decision.get("silent") is True)
             silent_ok = silence_allowed(
-                prompt.get("display_kind"), (prompt.get("display_metadata") or {}).get("reply_expected"),
+                prompt_kind, (prompt.get("display_metadata") or {}).get("reply_expected"),
                 allow_silence=proven_silent, agent_result={})
             return "" if silent_ok else _unexpected_silence_reply()
         reply = strip_trailing_silence_marker(last["content"])

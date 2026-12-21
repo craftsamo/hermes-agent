@@ -23,6 +23,7 @@ from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.session_display import PLUGIN_DISPLAY_METADATA
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
 from types import SimpleNamespace
@@ -706,7 +707,7 @@ class GatewayBusySessionMixin:
     _SECURITY_METADATA_KEYS = (
         "hermes_plugin_id", "hermes_plugin_injection", "gateway_session_key",
         "gateway_session_id", "gateway_session_strict", "gateway_proven_session_id",
-        "notification_category",
+        "notification_category", PLUGIN_DISPLAY_METADATA,
     )
 
     def _queue_or_replace_pending_event(self, session_key: str, event: MessageEvent) -> None:

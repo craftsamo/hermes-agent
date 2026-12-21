@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent import turn_empty_response as ter
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 
 
 def _agent():
@@ -150,6 +151,33 @@ class TestNotificationTurnLoop:
             for message in provider_messages
         )
 
+    def test_marked_hidden_plugin_notice_exits_like_internal_notification(self, loop_agent):
+        result = loop_agent.run_conversation(
+            "[plugin] your run stopped",
+            conversation_history=_completed_tool_round(),
+            persist_user_display_kind="hidden",
+            persist_user_display_metadata={PLUGIN_NOTICE_METADATA_KEY: True},
+        )
+
+        assert loop_agent.client.chat.completions.create.call_count == 1
+        assert result["final_response"] == ""
+        assert result["turn_exit_reason"] == "notification_no_reply"
+        notice = next(m for m in result["messages"] if m.get("content") == "[plugin] your run stopped")
+        assert notice["display_kind"] == "hidden"  # the stored kind is untouched
+        assert result["messages"][-1]["content"] == ter.MACHINERY_NO_REPLY_ROW
+
+    @pytest.mark.parametrize("metadata", [None, {}, {PLUGIN_NOTICE_METADATA_KEY: "yes"}])
+    def test_unmarked_hidden_turn_keeps_the_empty_response_ladder(self, loop_agent, metadata):
+        """``hidden`` alone also types a person's widget send: its empty reply must not end in silence."""
+        kwargs = {"persist_user_display_metadata": metadata} if metadata is not None else {}
+        result = loop_agent.run_conversation(
+            "widget intent", conversation_history=_completed_tool_round(), persist_user_display_kind="hidden",
+            **kwargs,
+        )
+
+        assert loop_agent.client.chat.completions.create.call_count > 1
+        assert result.get("turn_exit_reason") != "notification_no_reply"
+
     def test_announced_tool_call_without_payload_is_recovered_not_silenced(self, loop_agent):
         """finish_reason="tool_calls" with no tool calls is a dropped action, not "nothing to add":
         the turn keeps the recovery ladder and the model's follow-up is delivered."""
@@ -255,6 +283,20 @@ class TestNotificationTurnDetection:
 
     def test_empty_messages_is_not_detected(self):
         assert ter._notification_turn_without_tool_round([]) is False
+
+    def test_marked_hidden_row_is_a_notification_turn_and_an_unmarked_one_is_not(self):
+        notice = {"role": "user", "content": "[plugin]", "display_kind": "hidden",
+                  "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}
+        widget = {"role": "user", "content": "widget", "display_kind": "hidden"}
+        assert ter._notification_turn_without_tool_round([notice]) is True
+        assert ter._notification_turn_without_tool_round([widget]) is False
+
+    def test_the_latest_user_row_is_classified_by_its_own_marker(self):
+        """A steer after the notice is the row the model answers: the notice's marker does not carry over."""
+        notice = {"role": "user", "content": "[plugin]", "display_kind": "hidden",
+                  "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}
+        steer = {"role": "user", "content": "now do X", "display_kind": "hidden"}
+        assert ter._notification_turn_without_tool_round([notice, {"role": "assistant", "content": "ok"}, steer]) is False
 
     def test_notification_with_nudge_row_as_user_injection_is_not_detected(self):
         """The model replied with text, then the user sent a follow-up message:
