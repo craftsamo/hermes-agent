@@ -1851,7 +1851,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
-            **{key: result[key] for key in ("silence_turn_id",) if key in result},
+            # A safety refusal names the stored row that opened its turn, the one persistence rewinds. Without it
+            # the newest human turn is guessed: an earlier, answered one when a machine's input was refused.
+            **{key: result[key] for key in ("silence_turn_id", "refused_turn_boundary_row_id") if key in result},
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),
