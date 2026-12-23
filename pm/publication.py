@@ -17,7 +17,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from pm.environments import dependency_home_root, install_state_dir, runtime_facts_path
-from pm.filesystem import durable_write_bytes, file_digest, inherit_parent_acl, read_bytes_or_none
+from pm.filesystem import (
+    durable_write_bytes, external_link_target, file_digest, inherit_parent_acl, read_bytes_or_none,
+)
 from pm.workspace import enabled_plugin_dirs, select_workspace_members
 
 
@@ -187,6 +189,41 @@ def _refresh_edits(previews: list[ConfigEdit], render: Callable[[Path, bytes | N
     return sorted(edits.values(), key=_link_depth, reverse=True)
 
 
+def _link_destinations(edits: list[ConfigEdit]) -> dict[Path, Path]:
+    """Config path → resolved target, for each edit whose config.yaml links OUTSIDE Hermes state.
+
+    A link into a dotfiles checkout is written through, so the link survives. A link that stays inside
+    Hermes state is absent here: publication replaces it, so every home keeps its own selection. Another
+    home, edited or not, linking the same external file would share this selection, which neither
+    asked for: refused.
+    """
+    from pm.plugins_state import other_homes_linking
+
+    state = dependency_home_root().resolve()
+    destinations: dict[Path, Path] = {}
+    owners: dict[Path, Path] = {}
+    for path, _previous, _proposed in edits:
+        target = external_link_target(path, state)
+        if target is None:
+            continue
+        # An edited profile that is not a live home is invisible to the scan of homes.
+        sharers = [other for other in (owners.setdefault(target, path), *other_homes_linking(path, target))
+                   if other != path]
+        if sharers:
+            raise ValueError(f"refusing plugin publication: {path} and {sharers[0]} both link to {target}, "
+                             "so their selections would merge into one file; give each home its own file")
+        destinations[path] = target
+    return destinations
+
+
+def _destination_unchanged(path: Path, destination: Path | None) -> bool:
+    """Whether *path* still resolves to the *destination* verified at publication."""
+    try:
+        return external_link_target(path, dependency_home_root().resolve()) == destination
+    except ValueError:
+        return False
+
+
 def _check_selection(configs: dict[Path, bytes | None]) -> None:
     if selection_snapshot() != configs:
         raise SelectionChanged("plugin configuration changed while preparing publication; retry")
@@ -208,16 +245,22 @@ def publish_configs(project: Path, configs: dict[Path, bytes | None], previews: 
                 mkdir_under_hermes_home(path.parent)
     with config_write_locks(path for path, _, _ in previews):
         edits = _refresh_edits(previews, render)
+        destinations = _link_destinations(edits)
         # An unedited profile can change the shared environment while we wait.
         _check_selection(configs)
-        _write_configs(project, edits)
+        _write_configs(project, edits, destinations)
 
 
-def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
+def _write_configs(project: Path, edits: list[ConfigEdit], destinations: dict[Path, Path]) -> None:
     journal = install_state_dir(project) / "publication.json"
+    # Every entry says what publication does to its config, so recovery never infers it from the live link:
+    # "target" is the file written through the link (restored while the link still resolves there),
+    # "mode": "replace" a link swapped for the home's own file, "mode": "in_place" a plain file.
     entries = [{"config": str(path),
                 "previous": base64.b64encode(previous).decode() if previous is not None else None,
-                "config_after": hashlib.sha256(proposed).hexdigest()}
+                "config_after": hashlib.sha256(proposed).hexdigest(),
+                **({"target": str(destinations[path])} if path in destinations
+                   else {"mode": "replace" if path.is_symlink() else "in_place"})}
                for path, previous, proposed in edits]
     row = entries[0] if len(entries) == 1 else {"configs": entries}
     row["facts_before"] = file_digest(runtime_facts_path(project))
@@ -227,8 +270,8 @@ def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
         if previous is None:
             if _durable_create_bytes(path, proposed):
                 continue
-        elif read_bytes_or_none(path) == previous:
-            durable_write_bytes(path, proposed)
+        elif read_bytes_or_none(path) == previous and _destination_unchanged(path, destinations.get(path)):
+            durable_write_bytes(destinations.get(path, path), proposed)
             continue
         # Keep a recoverable journal if undo fails, but don't expose a partial eviction to
         # another writer between releasing the locks and the installer's recovery pass.
@@ -238,7 +281,7 @@ def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
             partial = {"configs": entries[:index], "facts_before": row["facts_before"]}
             durable_write_bytes(journal, json.dumps(partial).encode())
             restore_configs_locked([(p, before, hashlib.sha256(after).hexdigest())
-                                    for p, before, after in edits[:index]])
+                                    for p, before, after in edits[:index]], destinations)
         journal.unlink(missing_ok=True)
         raise SelectionChanged("plugin configuration changed while publishing; retry")
 

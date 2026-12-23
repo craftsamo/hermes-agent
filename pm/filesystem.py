@@ -227,6 +227,31 @@ def file_digest(path: Path) -> str | None:
     return hashlib.sha256(data).hexdigest() if data is not None else None
 
 
+def external_link_target(path: Path, state: Path) -> Path | None:
+    """Where symlink ``path`` really lives when it leaves *state* (a resolved Hermes state root), else None.
+
+    ``None`` for a path that is not a symlink, and for a link whose chain enters *state* after its first
+    hop or whose final target is inside it: another home owns that file, so its link is replaced rather
+    than written through. A dangling link or a link cycle raises ``ValueError``: nothing can be written
+    through it, and writing its missing target would make a rollback delete the link itself.
+    """
+    if not path.is_symlink():
+        return None
+    current = path.parent.resolve() / path.name
+    seen = {current}
+    while current.is_symlink():
+        hop = current.parent / current.readlink()
+        current = hop.parent.resolve() / hop.name
+        if current in seen:
+            raise ValueError(f"{path.name} is a symlink cycle: {path}")
+        seen.add(current)
+        if current.is_relative_to(state):
+            return None
+    if not current.exists():
+        raise ValueError(f"{path.name} is a dangling symlink; restore its target first: {path}")
+    return None if current.is_relative_to(state) else current
+
+
 def durable_write_bytes(path: Path, data: bytes) -> None:
     """Replace ``path`` atomically and fsync file and directory so a crash keeps old or new bytes."""
     path.parent.mkdir(parents=True, exist_ok=True)
