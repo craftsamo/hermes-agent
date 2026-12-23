@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_sdk.services import ModelHost
+    from hermes_cli.plugins_manifest import PluginManifest
     from hermes_sdk import Services
 
 from hermes_cli.middleware import SdkMiddleware
@@ -46,7 +47,6 @@ from hermes_cli.plugin_host_wire import (
     serving_request,
 )
 from hermes_cli.plugin_sdk.delivery import on_event_delivered
-from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.skill_catalog.provider import SkillCatalogProvider
 from hermes_cli.skill_catalog.validation import CatalogError
 
@@ -518,6 +518,9 @@ class HostRuntime:
         with self._profile_lock:
             profiles = self.profiles.get(key)
             if profiles is None:
+                # Here, not at the top: it needs a dependency, and this module is imported before
+                # ``hermes_bootstrap`` (``main``) puts the dependencies on the import path.
+                from hermes_cli.plugins_manifest import PluginManifest
                 # Hermes' identity for the loaded package: the files may have changed since.
                 manifest = PluginManifest(**identity) if (identity := params.get("manifest")) else None
                 captured = capture_profiles(*key, read_secret=self._profile_secret,
