@@ -861,6 +861,44 @@ class TestRawTemplateToken:
 # ===================================================================
 
 
+class TestDeliverCrossPlatformHomeTopic:
+    """A bare platform target inherits the home channel's topic; an explicit chat never does."""
+
+    def _setup_adapter_with_mock_target(self):
+        """Set up a webhook adapter with a mocked gateway_runner and target adapter."""
+        adapter = _make_adapter()
+        mock_target = AsyncMock()
+        mock_target.send = AsyncMock(return_value=SendResult(success=True))
+
+        mock_runner = MagicMock()
+        mock_runner.adapters = {Platform("telegram"): mock_target}
+        mock_runner._authorization_adapter = lambda platform, profile=None: mock_runner.adapters.get(platform)
+        mock_runner.config.get_home_channel.return_value = None
+
+        adapter.gateway_runner = mock_runner
+        return adapter, mock_target
+
+    @pytest.mark.asyncio
+    async def test_home_channel_topic_is_used_when_no_chat_id_is_given(self):
+        """A bare ``deliver: telegram`` lands in the home channel's topic (``<ENV>_THREAD_ID`` or
+        where /sethome ran), not in the chat's root — in topic mode a lobby nobody can reply in."""
+        from gateway.config import HomeChannel
+        adapter, mock_target = self._setup_adapter_with_mock_target()
+        adapter.gateway_runner.config.get_home_channel.return_value = HomeChannel(
+            platform=Platform("telegram"), chat_id="777", name="Inbox", thread_id="42")
+        await adapter._deliver_cross_platform("telegram", "hello", {"deliver_extra": {}})
+        mock_target.send.assert_awaited_once_with("777", "hello", metadata={"thread_id": "42"})
+
+    @pytest.mark.asyncio
+    async def test_an_explicit_chat_id_never_inherits_the_home_topic(self):
+        from gateway.config import HomeChannel
+        adapter, mock_target = self._setup_adapter_with_mock_target()
+        adapter.gateway_runner.config.get_home_channel.return_value = HomeChannel(
+            platform=Platform("telegram"), chat_id="777", name="Inbox", thread_id="42")
+        await adapter._deliver_cross_platform("telegram", "hello", {"deliver_extra": {"chat_id": "12345"}})
+        mock_target.send.assert_awaited_once_with("12345", "hello", metadata=None)
+
+
 class TestCrossPlatformDeliveryMirror:
     """An opted-in route's delivered response is appended to the TARGET chat's session (real state.db),
     so a follow-up reply there has context; without the opt-in the target transcript is untouched."""
@@ -1147,8 +1185,8 @@ class TestMultiplexProfileWebhookAuthentication:
         (skill_dir / "SKILL.md").write_text(
             "---\nname: worker-only\ndescription: w\n---\n\nBody of worker-only.\n"
         )
-        (worker / "config.yaml").write_text("{}\n")
-        (worker / ".env").write_text("")
+        (worker / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (worker / ".env").write_text("", encoding="utf-8")
         monkeypatch.setattr(
             "hermes_cli.profiles.get_profile_dir", lambda name: tmp_path / "profiles" / name
         )
