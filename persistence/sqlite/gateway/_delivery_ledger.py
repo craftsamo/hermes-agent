@@ -78,16 +78,18 @@ def _prune_unlocked(conn, now: float) -> None:
 
 def _claimed_row(oid, session_key, platform, chat_id, thread_id, content, attempts, profile, *,
                  needs_marker: bool, runtime: bool = False, flood: bool = False,
-                 last_error: Optional[str] = None, routing_metadata: Optional[str] = None) -> ClaimedObligation:
+                 last_error: Optional[str] = None, routing_metadata: Optional[str] = None,
+                 created_at: Optional[float] = None) -> ClaimedObligation:
     """A claimed row for redelivery. A marked row names its own cause: ``flood`` gets the flood marker at boot or at
     runtime, a ``runtime`` reconnect replay the reconnect marker, and a boot-recovered crash the caller's restart
-    marker default (``marker`` None). ``last_error`` is the row's pre-claim error."""
+    marker default (``marker`` None). ``last_error`` is the row's pre-claim error; ``created_at`` rides along so the
+    marker can say when the reply was written."""
     marker = OBLIGATION_FLOOD_MARKER if flood else (OBLIGATION_RECONNECTED_MARKER if runtime else None)
     return ClaimedObligation(
         obligation_id=oid, session_key=session_key, platform=platform, chat_id=chat_id, thread_id=thread_id,
         content=content, needs_marker=needs_marker, marker=marker if needs_marker and marker else None,
         profile=profile, runtime_recovery=runtime, last_error=last_error or None, attempts=attempts + 1,
-        routing_metadata=routing_metadata)
+        routing_metadata=routing_metadata, created_at=created_at)
 
 
 def _expected_profile(profile: Optional[str]) -> str:
@@ -254,7 +256,7 @@ class DeliveryObligationVerbs:
                                                 adapter_profile or "default",
                                                 needs_marker=state != "pending" or attempts > 0, flood=flood_row,
                                                 last_error=last_error,
-                                                routing_metadata=routing_metadata))
+                                                routing_metadata=routing_metadata, created_at=created_at))
             return tuple(claimed)
         with translated():
             return self._obligation_write(_do)
@@ -311,7 +313,7 @@ class DeliveryObligationVerbs:
                     claimed.append(_claimed_row(oid, session_key, row_platform, chat_id, thread_id, content,
                                                 attempts, adapter_profile, needs_marker=True, runtime=True,
                                                 flood=is_flood_error(last_error), last_error=last_error,
-                                                routing_metadata=routing_metadata))
+                                                routing_metadata=routing_metadata, created_at=created_at))
             return tuple(claimed)
         with translated():
             return self._obligation_write(_do)
