@@ -41,6 +41,16 @@ def sidecar_daemon_name(name: str) -> str:
     return "_local__" + hashlib.sha224(name.encode()).hexdigest()
 
 
+def task_daemon_name(task_id: str) -> str:
+    """BU_NAME of the harness daemon an unnamed local ``browser_exec`` of ``task_id`` drives. The harness
+    reuses any live daemon of a name, so one shared ``default`` let a task drive the browser another task's
+    daemon had latched, or the tab of a browser both drive. A fixed-width digest, not the id: any task id
+    (long, or with characters a BU_NAME cannot hold) gets exactly one daemon, never a truncation shared with
+    another task, and its ``sidecar_daemon_name`` stays within 64 characters. User session names cannot
+    start with ``_``."""
+    return f"_task_{hashlib.sha256(task_id.encode()).hexdigest()[:24]}"
+
+
 def daemon_identity(env: dict) -> tuple[str, ...]:
     """``(*HARNESS_DIR_KEYS values, BU_NAME)`` of the daemon a call with ``env`` drives."""
     return (*(env.get(k, "") for k in HARNESS_DIR_KEYS), env.get("BU_NAME", "default"))
