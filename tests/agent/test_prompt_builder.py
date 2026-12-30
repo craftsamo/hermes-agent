@@ -641,6 +641,38 @@ class TestBuildContextFilesPrompt:
         assert "REGULAR-MARKER" in build_context_files_prompt(cwd=str(project), skip_soul=True)
 
     @pytest.mark.require_symlinks
+    @pytest.mark.parametrize("rel", [".hermes.md", "AGENTS.md", "CLAUDE.md", ".cursorrules"])
+    def test_context_file_linked_into_a_trusted_root_loads_only_when_configured(self, tmp_path, rel):
+        """A profile cwd that is not a git repo, whose context files link into a separate user-owned checkout."""
+        from agent.context_file_sources import list_context_file_sources
+        from hermes_cli.config import get_config_path
+
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        (checkout / "rules.md").write_text("TRUSTED-MARKER", encoding="utf-8")
+        (checkout / ".env").write_text("API_KEY=SECRET-VALUE-7b2d", encoding="utf-8")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        link = workspace / rel
+        link.symlink_to(checkout / "rules.md")
+
+        def load() -> str:
+            return build_context_files_prompt(cwd=str(workspace), skip_soul=True)
+
+        assert "TRUSTED-MARKER" not in load()
+        get_config_path().write_text(
+            json.dumps({"security": {"context_file_trusted_roots": [str(checkout)]}}), encoding="utf-8")
+        assert "TRUSTED-MARKER" in load()
+        sources = list_context_file_sources(cwd=str(workspace), skip_soul=True)
+        assert [s["status"] for s in sources] == ["loaded"]
+        # The deny-list outranks the trusted root.
+        link.unlink()
+        link.symlink_to(checkout / ".env")
+        assert "SECRET-VALUE-7b2d" not in load()
+        sources = list_context_file_sources(cwd=str(workspace), skip_soul=True)
+        assert sources and {(s["status"], s["loaded"]) for s in sources} == {("skipped", False)}
+
+    @pytest.mark.require_symlinks
     @pytest.mark.parametrize("loader", ["startup", "subdirectory_hint"])
     def test_home_or_above_is_never_the_containment_root(self, tmp_path, monkeypatch, loader):
         """A dotfiles repo at $HOME (startup context) or a session rooted at / (subdirectory hints) would

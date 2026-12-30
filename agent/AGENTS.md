@@ -58,7 +58,8 @@ Adding one: add an entry to `_RAW_INLINE_TOOL_EXECUTORS` there (no `if name == .
   down to the CWD) and are capped
   (`CONTEXT_FILE_MAX_CHARS` / dynamic cap from the context window / `context_file_max_chars`).
   Never load an install-tree `AGENTS.md` as project context; subdirectory hints reject
-  paths outside the working dir so `~/.codex/AGENTS.md` / `~/.claude/CLAUDE.md` never mix in.
+  paths outside the working dir so `~/.codex/AGENTS.md` / `~/.claude/CLAUDE.md` never mix in (only
+  `security.context_file_trusted_roots` widens that, and never past the read deny-list).
 - **`_last_resolved_tool_names` is a process-global in `tools/schemas.py`.** Building a
   subagent restores the parent's value at once (`agent/subagents/results.py`), and child cleanup
   writes that saved value back; other code reading it may see another agent's list.
