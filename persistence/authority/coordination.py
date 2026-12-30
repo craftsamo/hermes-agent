@@ -443,7 +443,7 @@ class FinishedDelegationRow:
 
 @dataclass(frozen=True, slots=True)
 class ClaimedObligation:
-    """An obligation a sweep claimed or adopted. Fields a row leaves unset (``marker``, ``runtime_recovery``, ``last_error``, ``adopted``, ``not_before``, and ``needs_marker`` on an adopted row) are ``None``/``False``. ``attempts`` is the count after the claim (unchanged on adoption)."""
+    """An obligation a sweep claimed or adopted. Fields a row leaves unset (``marker``, ``runtime_recovery``, ``last_error``, ``adopted``, ``not_before``, ``created_at``, and ``needs_marker`` on an adopted row) are ``None``/``False``. ``attempts`` is the count after the claim (unchanged on adoption). ``created_at`` is when the reply was recorded, so the marker can say when it was written."""
 
     obligation_id: str
     session_key: str
@@ -461,6 +461,7 @@ class ClaimedObligation:
     not_before: Optional[float] = None
     routing_metadata: Optional[str] = None
     held_since: Optional[float] = None  # creation time of an adopted row that waits for its peer to write
+    created_at: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
