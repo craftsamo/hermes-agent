@@ -347,6 +347,16 @@ re-synced from your real profile whenever a fresh session is launched, so logins
 you do in your own browser show up in the agent's session. Only that one
 profile is copied — your other profiles are never snapshotted.
 
+When the copy already holds an earlier snapshot of the same profile, the cookie
+store is **merged** row by row instead of overwritten (the newer
+`last_update_utc` wins, a tie keeps the copy's cookie), so a site the agent
+signed into survives the next refresh. Cookies you delete in your own browser are
+not removed from the copy. A first copy, a different profile or a cookie store of
+an incompatible schema is copied whole. Your open tabs are never carried over:
+the `Sessions` folder and its encrypted twin are left out of the copy and removed
+from the reusable copy before each fresh launch, so the agent's browser does not
+reopen them.
+
 The snapshot browser runs **headless** — it drives your profile in the
 background with no visible window and never steals focus, so you can keep
 working while the agent tweets, fills forms, or scrapes on your behalf.
@@ -355,6 +365,15 @@ cookie store, so your logins still load.) If you'd rather watch it work, the
 same [headed-mode](#headed-mode-visible-browser-window) toggle applies —
 `browser.headed: true` opens a visible window for real-profile browsing too. On a display-less host (servers, CI) it always runs
 headless regardless.
+
+New headless normally advertises itself as `HeadlessChrome/<version>`, and some
+sites gate on that string alone — WhatsApp Web, for one, answers a perfectly
+current headless browser with its "WhatsApp works with Google Chrome 100+"
+update page. The headless launch therefore advertises the **same version** as the
+binary it launches, under the ordinary `Chrome/` token. Nothing else about
+the browser changes, and headed mode is untouched. Note that overriding the user
+agent also clears the User-Agent Client Hints brand list (`navigator.userAgentData.brands`
+comes back empty), which is the standard Chromium trade-off for this flag.
 
 ### Choose the browser and profile
 
@@ -388,6 +407,35 @@ That fresh browser never uses `browser.user_data_dir`, which may be signed in. W
 a cloud browser is configured and the agent asked for your local one, Hermes runs
 nothing instead if the only other local browser keeps its own sign-ins.
 
+:::note[macOS: the snapshot browser blocks Dock launches of the same app]
+macOS treats every process running out of one app bundle as one application.
+While the headless snapshot browser launched from `/Applications/<Browser>.app`
+is alive, clicking that browser in the Dock (or Spotlight, or `open -a`) only
+activates the headless instance, so your everyday browser will not open until
+Hermes exits. To keep both usable, launch the snapshot from an APFS clone of the
+bundle at another path — it has no shared LaunchServices identity, and because
+the clone's code signature is untouched, the Keychain `Safe Storage` entry still
+lets it decrypt your cookies:
+
+```bash
+cp -Rc "/Applications/Brave Browser.app" "$HOME/.hermes/Brave Agent.app"
+```
+
+```yaml
+# ~/.hermes/config.yaml
+browser:
+  use_real_profile: true
+  real_profile_binary: "~/.hermes/Brave Agent.app/Contents/MacOS/Brave Browser"
+```
+
+`real_profile_binary` changes only which executable opens the copy; the browser
+and profile that are copied are still the ones chosen above. Re-clone after the
+browser updates (the clone is a snapshot of the binary, not a link). The path
+must be absolute (`~` is expanded). A path that is relative or not an executable
+fails closed rather than falling back to the real bundle. A browser already
+running for the agent keeps its executable until Hermes restarts it.
+:::
+
 When you turn the toggle back off, Hermes deletes the snapshot store
 (`~/.hermes/browser-profile/`) on the next browser use, so the copied
 credentials don't linger after you revoke consent.
@@ -409,6 +457,11 @@ you instead of acting as if it were signed in. That happens when:
   channel), or the pinned profile doesn't exist.
 - **The cookie database is unreadable or corrupt**: the message names it and the
   SQLite error.
+- **The OS denies Hermes read access to the profile** (not a lock, so quitting the
+  browser changes nothing): when the cookie database itself is refused on macOS,
+  the message names the Python executable to allow under System Settings →
+  Privacy & Security → Full Disk Access (or the app that launches Hermes);
+  otherwise it names the file or directory whose permissions to fix.
 - **Your browser deletes the copied cookies when it starts on the copy**: it can't
   decrypt them because the copy's encryption key differs from your own profile's
   (Chrome's app-bound cookie encryption on Windows does this). Hermes checks the
@@ -430,6 +483,16 @@ your approval runs `hermes browser close-profile` (terminates the browser proces
 tree bound to that profile, losing unsaved tabs). A new browser session then picks
 up your profile.
 :::
+
+**Timeouts.** Preparing the real-profile browser (waiting for another call's
+launch, copying the profile, reading the browser's version, waiting for it to
+start, checking its cookies) spends from the `timeout_s` of the `browser_exec`
+call that triggers it, and the script gets what is left. If preparation runs out
+of time the call fails without running the script, with a hint to retry with a
+larger `timeout_s` — Hermes starts no signed-out browser in its place and
+remembers none for the task, so the retry still reaches your real profile. The
+limit is checked between steps, so a single blocked file copy or another
+process's launch lock can still hold a call longer.
 
 - **Supported browsers:** Chrome, Edge, Brave, Brave Origin, Chromium (whichever is your OS
   default). A non-Chromium default (e.g. Firefox) gets a fresh browser and a clear

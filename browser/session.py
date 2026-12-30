@@ -29,6 +29,7 @@ from bots.desktop import placement, runtime as desktop_runtime
 from browser import lightpanda, session_real_profile
 from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
 from hermes_cli import browser_connect
+from hermes_cli.browser_connect_prep import PreparationTimeout, TimedOutReason
 from hermes_cli.config import DEFAULT_CONFIG
 from hermes_constants import hermes_home_key
 from utils import env_int
@@ -265,6 +266,8 @@ def _create_local_session(cache_key: str, allow_real_profile: bool = True) -> di
         return _create_engine_session(cache_key)
     asked = _choice_or_unknown()
     cdp_url, err = session_real_profile.real_profile_cdp()
+    if isinstance(err, TimedOutReason):  # a spent budget is a retryable refusal: no fresh browser, no note
+        raise PreparationTimeout(str(err))
     if cdp_url and not err:
         info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
         info.update(launcher_key=real_profile_key(), shared_profile=True,
@@ -302,7 +305,7 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
                        provider_name, e, cache_key, exc_info=True)
         try:
             local = _create_local_session(cache_key)
-        except browser_connect.RealProfileSettingsUnreadable:
+        except (browser_connect.RealProfileSettingsUnreadable, PreparationTimeout):
             raise
         except Exception as local_error:  # health: allow BLE001 -- report both failures together
             raise RuntimeError(f"Cloud provider {provider_name} failed ({e}) and local "

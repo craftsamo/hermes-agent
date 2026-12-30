@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 from agent.image_replay import retain_tool_image
 from agent.redact import redact_sensitive_text
 from hermes_cli import browser_connect
+from hermes_cli.browser_connect_prep import PreparationTimeout, TimedOutReason, budget as preparation_budget
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -170,6 +171,8 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
         cdp = str((get_session_info(cache_key) or {}).get("cdp_url") or "")
     except browser_connect.RealProfileSettingsUnreadable:
         raise  # not a browser that failed to start: _route_exec stops the call
+    except PreparationTimeout:
+        raise  # nor is a spent budget: _route_exec_within_budget refuses the call
     except Exception as e:
         return fail_msg(e)
     if not cdp:
@@ -546,7 +549,8 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool, cache_key: str = "")
     (no provider, CDP override, or legacy BU cloud config) → silent upgrade; or ``force_local`` (consent-gated
     ``local`` arg) → the user's browser even under a cloud backend. Operator overrides (BU_CDP_* env,
     /browser connect, ``browser.cdp_url``) own the session either way. A launch error is returned;
-    ``_route_backend`` then falls back to the normal backend and reports it, never silently."""
+    ``_route_backend`` then falls back to the normal backend and reports it, never silently. A spent
+    preparation budget is not such an error: it raises ``PreparationTimeout`` out of the whole route."""
     if not _real_profile_consented() or _has_cdp_env(env):
         return None
     from browser.session_cdp import get_cdp_override_raw
@@ -561,6 +565,8 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool, cache_key: str = "")
     if not force_local and cloud:
         return None
     cdp, err = real_profile_cdp()
+    if isinstance(err, TimedOutReason):  # never a fallback: the route must neither launch nor remember one
+        raise PreparationTimeout(str(err))
     if cdp and not err:
         _set_cdp_env(env, cdp)
         env[_BOT_DESKTOP_BROWSER_SENTINEL] = "local"  # the user's real Chromium, whatever browser.engine says
@@ -1035,6 +1041,18 @@ def _route_exec_current(env: dict, session: str, task_id: Optional[str], local: 
     return routed, route_err, sidecar, generation
 
 
+def _route_exec_within_budget(env: dict, session: str, task_id: Optional[str], local: bool, local_sidecar: bool,
+                              route_key: str, deadline: float) -> tuple[dict, Optional[str], bool, int]:
+    """``_route_exec_current`` spending from the call's preparation budget (until the monotonic ``deadline``).
+    A spent budget comes back as the error: no real-profile fallback was launched or recorded, so the next
+    call prepares afresh instead of staying on a signed-out browser."""
+    try:
+        with preparation_budget(deadline=deadline):
+            return _route_exec_current(env, session, task_id, local, local_sidecar, route_key)
+    except PreparationTimeout as exc:
+        return env, str(exc), local_sidecar, 0
+
+
 def _reload_if_republished(env: dict, generation: int) -> None:
     """Stop this call's daemon if the profile published a new endpoint while it spawned on the old one."""
     if _live_generation() == generation:
@@ -1156,8 +1174,11 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         env["BU_NAME"] = session
     else:
         _own_conversation_tab(env, conversation or task_id)
-    env, route_err, local_sidecar, generation = _route_exec_current(
-        env, session, task_id, bool(local), local_sidecar, route_key)
+    # ONE budget for preparing the browser and running the script; it starts after the approval wait.
+    timeout = _clamp_timeout(timeout_s)
+    deadline = time.monotonic() + timeout
+    env, route_err, local_sidecar, generation = _route_exec_within_budget(
+        env, session, task_id, bool(local), local_sidecar, route_key, deadline)
     if route_err:
         return tool_error(route_err)
     if local_sidecar:
@@ -1189,7 +1210,6 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
         env["BU_AUTOSPAWN"] = "1"
 
-    timeout = _clamp_timeout(timeout_s)
     started = time.time()
     voided: dict[str, Any] = {}  # added to a takeover's result, which replaces this call's own
 
@@ -1219,8 +1239,13 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 # Browser setup can take seconds, and the CLI never polls the interrupt once started.
                 if hard_stop_pending():
                     return {"error_result": tool_error(_STOPPED_BEFORE_START)}
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return {"error_result": tool_error(
+                        f"browser_exec did not run: preparing the browser timed out, using all of timeout_s "
+                        f"({timeout}s). Retry with a larger timeout_s (max {_MAX_TIMEOUT_S}).")}
                 voided.update(cloud_fallback)  # from here on the script may act in that browser
-                return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
+                return {"proc": _run_cli_killing_process_group(cmd, code, env, left)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
                     f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
