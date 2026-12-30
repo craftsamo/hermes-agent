@@ -303,7 +303,7 @@ def _read_bot_sessions(holder, subject, operator, rule):
             message = conn.execute(
                 "SELECT content FROM messages WHERE session_id=? AND active=1 "
                 "AND role IN ('user','assistant') AND TRIM(COALESCE(content,''))!='' "
-                "ORDER BY id DESC LIMIT 1", (tip,)).fetchone()
+                "AND COALESCE(display_kind,'')<>'hidden' ORDER BY id DESC LIMIT 1", (tip,)).fetchone()
             text = ' '.join(str(message[0] or '').split()) if message else ''
             return {'id': root['id'], 'resolved_id': tip, 'title': target['title'] or '',
                     'root_title': root['title'] or '',
