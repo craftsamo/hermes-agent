@@ -36,7 +36,7 @@ from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
-    namespace_harness_dirs, sidecar_daemon_name)
+    is_task_daemon_name, namespace_harness_dirs, sidecar_daemon_name, task_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
@@ -63,6 +63,9 @@ _SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 # Set on the env dict by the CDP resolvers when the resolved browser is EXCLUSIVE to this named session
 # (per-name provider / named BU cloud / Lightpanda). Popped before the subprocess launches — never exported.
 _PRIVATE_BROWSER_SENTINEL = "_HERMES_BU_PRIVATE_BROWSER"
+# Set when the session layer gave this call's cache key a browser no other key drives, so an unnamed call needs
+# a daemon of its own for it (_name_exec_daemon). Popped before launch.
+_OWN_BROWSER_SENTINEL = "_HERMES_BU_OWN_BROWSER"
 # Internal route provenance: this exec resolved to a browser on the Bot Desktop display and must use
 # the same human-control lease fence as the built-in browser tools. Popped before launching the CLI.
 _BOT_DESKTOP_BROWSER_SENTINEL = "_HERMES_BU_BOT_DESKTOP_BROWSER"
@@ -393,6 +396,27 @@ def _backend_cache_key(task_id: Optional[str], session_name: str = "", sidecar: 
     return f"{key}::local" if sidecar else key
 
 
+def _mark_own_browser(env: dict, session: dict) -> None:
+    """Note that ``session``'s browser is this cache key's alone: not a persistent profile or the sandbox's
+    Chromium (every key attaches to those), the user's real profile, or a CDP override (the user's browser)."""
+    features = session.get("features") or {}
+    if not (session.get("shared_profile") or features.get("real_profile") or features.get("cdp_override")):
+        env[_OWN_BROWSER_SENTINEL] = "1"
+
+
+def _name_exec_daemon(env: dict, session_name: str, task_id: Optional[str], local_sidecar: bool) -> None:
+    """Finish the BU_NAME of the daemon a routed ``env`` drives (a named session's is already set). An unnamed
+    call of a task with a browser of its own gets that task's daemon; on a shared browser it stays on
+    ``default``, where ``BH_OWNER`` keeps the tabs apart. The hybrid sidecar's name derives from whichever
+    of the two it is."""
+    own_browser = env.pop(_OWN_BROWSER_SENTINEL, None)
+    name = session_name
+    if own_browser and task_id and not (session_name or "BU_NAME" in env):
+        name = env["BU_NAME"] = task_daemon_name(_backend_cache_key(task_id))
+    if local_sidecar:
+        env["BU_NAME"] = sidecar_daemon_name(name)
+
+
 def _export_real_profile_note(env: dict, key: str) -> None:
     """The session layer decides real profile vs fresh browser once per key; carry its note (if it fell
     back) so the result reports the browser this call actually drives."""
@@ -412,6 +436,7 @@ def _mark_local_browser(env: dict, session: dict, key: str) -> None:
         env[_PRIVATE_BROWSER_SENTINEL] = "1"
     if session.get("bot_desktop"):  # recorded at launch: a screen that came up later moves no open browser onto it
         env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_BOT_DESKTOP
+    _mark_own_browser(env, session)
     _export_real_profile_note(env, key)
 
 
@@ -533,6 +558,7 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     if err is None:
         from tools.browser_use_shot import ACTIVATE_ALWAYS
         env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_ALWAYS  # the provider's own session: the harness connects only there
+        _mark_own_browser(env, session)
     # A provider browser keyed bu-named-<name> is exclusive to this session — the
     # own-tab preamble would just leak a blank tab into it.
     if err is None and session_name:
@@ -811,8 +837,11 @@ def release_driven_daemon(daemon: tuple[str, ...]) -> None:
 
 
 # Daemon names no idle expiry stops: the unnamed ``default`` daemon (and its sidecar) is one per profile,
-# shared by every unnamed call, so it stays bounded without one.
+# shared by every unnamed call on a shared browser, so it stays bounded without one.
 _UNEXPIRED_DAEMON_NAMES = frozenset({"default", sidecar_daemon_name("")})
+# A task daemon is never stopped sooner: a person reading a result and replying takes longer than a session
+# browser's inactivity timeout.
+_TASK_DAEMON_MIN_IDLE_S = 600.0
 
 
 def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...], str, float]]:
@@ -846,10 +875,12 @@ def _pid_file_gone(pid_file: Path) -> bool:
 def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
     """Stop ``daemon`` if no call in ANY process has used it for ``idle_s`` seconds; True when stopped.
 
-    Run under the daemon owner's profile scope, with ``idle_s`` that owner's own inactivity timeout. This
-    process's view is checked under the daemon's lock (which registration takes); other processes' use is
-    seen through the daemon's leases and shared activity stamp (``browser_harness_lease``), whose window no
-    new call can enter until the stop is done."""
+    Run under the daemon owner's profile scope, with ``idle_s`` that owner's own inactivity timeout, which a
+    task daemon raises to ``_TASK_DAEMON_MIN_IDLE_S``. This process's view is checked under the daemon's lock
+    (which registration takes); other processes' use is seen through the daemon's leases and shared activity
+    stamp (``browser_harness_lease``), whose window no new call can enter until the stop is done."""
+    if is_task_daemon_name(daemon[-1]):
+        idle_s = max(idle_s, _TASK_DAEMON_MIN_IDLE_S)
     pid_file = harness_pid_file(daemon_env(_base_subprocess_env(), daemon))  # the env --reload stops it with
     with _daemon_lock(daemon):
         now = time.monotonic()
@@ -1113,8 +1144,8 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
 
 
 def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
-    """Make ``conversation`` the tab owner of an unnamed call. Those calls share one daemon, where each owner keeps
-    its own tab: on a shared browser no conversation reads or navigates another's page (#141692)."""
+    """Make ``conversation`` the tab owner of an unnamed call. On a shared browser those calls share one daemon,
+    where each owner keeps its own tab: no conversation reads or navigates another's page (#141692)."""
     if conversation:
         # Hashed: the harness puts part of any owner that is not plain hex into the tab's title, where the page
         # can read it.
@@ -1160,8 +1191,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         env, session, task_id, bool(local), local_sidecar, route_key)
     if route_err:
         return tool_error(route_err)
-    if local_sidecar:
-        env["BU_NAME"] = sidecar_daemon_name(session)
+    _name_exec_daemon(env, session, task_id, local_sidecar)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)

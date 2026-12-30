@@ -78,10 +78,12 @@ as a native photo attachment.
 1800) and `session`. Each `session` name gets its own driver process and its own
 browser (a separate Chromium locally, a separate cloud browser on cloud
 providers), or its own tab on a browser you connected, so parallel subagents or
-simultaneous chats don't clobber one shared browser. Calls without `session`
-share one driver process, and each conversation (a chat, a subagent, a cron run)
-drives its own tab there, so on one shared browser (`/browser connect`,
-`browser.cdp_url`) none of them continues on another's page. To continue on the
+simultaneous chats don't clobber one shared browser. A task whose browser is its
+own also gets its own driver process, stopped after at least 10 minutes without a
+call. On a shared browser (`/browser connect`, `browser.cdp_url`, your real
+profile), calls without `session` share one driver process, and each conversation
+(a chat, a subagent, a cron run) drives its own tab there, so none of them
+continues on another's page. To continue on the
 same page across conversations, for example in a subagent, pass the same
 `session` name in both. On a browser you connected yourself, each conversation
 leaves its tab open when it ends. When [real-profile

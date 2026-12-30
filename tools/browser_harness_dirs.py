@@ -29,6 +29,7 @@ _LINUX_SOCKET_DIR_BUDGET = 107 - len("/bu-.sock") - 64
 
 # The env keys that, with BU_NAME, identify one harness daemon (a profile's dirs are its own).
 HARNESS_DIR_KEYS = ("BH_RUNTIME_DIR", "BH_RUNTIME_DIR_SHARED", "BH_TMP_DIR", "BH_TMP_DIR_SHARED")
+_TASK_DAEMON_PREFIX = "_task_"
 
 
 def sidecar_daemon_name(name: str) -> str:
@@ -41,6 +42,22 @@ def sidecar_daemon_name(name: str) -> str:
     # Truncation would share a daemon (and its protected tabs) across sessions. The extra
     # underscore keeps this 64-character form disjoint from every short sidecar name.
     return "_local__" + hashlib.sha224(name.encode()).hexdigest()
+
+
+def task_daemon_name(cache_key: str) -> str:
+    """BU_NAME of the harness daemon an unnamed ``browser_exec`` drives when its task has a browser of its
+    own, named after the session ``cache_key`` of that browser. A daemon stays on the endpoint it started on,
+    so one shared ``default`` cannot serve two such browsers. A fixed-width digest, not the key: any task id
+    (long, or with characters a BU_NAME cannot hold) gets exactly one daemon, never a truncation shared with
+    another task, and its ``sidecar_daemon_name`` stays within 64 characters. User session names cannot
+    start with ``_``."""
+    return f"{_TASK_DAEMON_PREFIX}{hashlib.sha256(cache_key.encode()).hexdigest()[:24]}"
+
+
+def is_task_daemon_name(name: str) -> bool:
+    """Whether BU_NAME ``name`` is a ``task_daemon_name`` or the sidecar of one; no session name, nor the
+    sidecar of one, takes either form."""
+    return name.startswith((_TASK_DAEMON_PREFIX, sidecar_daemon_name(_TASK_DAEMON_PREFIX)))
 
 
 def daemon_identity(env: dict) -> tuple[str, ...]:
