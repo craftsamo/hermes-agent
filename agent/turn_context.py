@@ -26,7 +26,7 @@ from agent.memory_context import TurnRecall, compose_user_api_content, sanitize_
 from agent.turn_api_content_backfill import backfill_committed_api_content as _backfill_committed_api_content
 from agent.turn_api_content_backfill import restamp_turn_row as _restamp_turn_row
 from agent.memory_provider import is_trivial_prompt
-from session_rules.machinery_kind import effective_machinery_kind
+from session_rules.machinery_kind import effective_machinery_kind, is_plugin_notice
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
@@ -295,7 +295,8 @@ def _maybe_title_session_at_turn_start(
             if isinstance(msg, dict) and msg.get("role") == "user":
                 user_text = flatten_message_text(msg.get("content")).strip()
                 shows_media = _content_has_images(msg.get("content")) or has_audio_or_video([msg])
-                metadata = msg.get("display_metadata")
+                if is_plugin_notice(msg.get("display_kind"), metadata := msg.get("display_metadata")):
+                    return  # a machine notice is never a session's name: the session list would show it
                 if isinstance(metadata, dict) and isinstance(metadata.get("title_preview"), str):
                     title_preview = metadata["title_preview"]
                 break
@@ -1041,10 +1042,9 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
     an earlier compaction handoff keeps the handoff and an unanswered earlier message merged into the
     row keeps its text; only this turn's ask becomes the placeholder."""
     from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
-    from session_rules.turns import _handoff_only_content, _durable_content
     from agent.message_metadata import WITHHELD_PROMPT
     from agent.session_persistence import _content_with_turn_override, _persist_lock, _turn_override
-    from session_rules.turns import MERGED_TURN_SPANS
+    from session_rules.turns import MERGED_TURN_SPANS, _durable_content, _handoff_only_content
 
     content, spans = turn_user_msg.get("content"), None
     if turn_user_msg.get(COMPRESSED_SUMMARY_METADATA_KEY):
