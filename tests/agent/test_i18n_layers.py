@@ -4,6 +4,8 @@ manifest loaded through the real discovery path — no loader mocks."""
 
 from __future__ import annotations
 
+import threading
+
 import hermes_yaml as yaml
 import pytest
 
@@ -112,6 +114,74 @@ def test_overlay_is_profile_scoped_across_two_homes(tmp_path, monkeypatch, clean
     finally:
         reset_hermes_home_override(token)
     assert i18n.t(_KEY, lang="de") == "Nur A"
+
+
+def test_bundled_catalog_is_parsed_once_across_profile_homes(tmp_path, monkeypatch, clean_layers):
+    """A multiplexed gateway serves many homes; the bundled catalog is the same file for all of them, so
+    A → B → A parses it once while each home still gets its own merged view."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    (home_a / "locales").mkdir(parents=True)
+    home_b.mkdir()
+    (home_a / "locales" / "de.yaml").write_text(yaml.safe_dump({"approval": {"denied": "Nur A"}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    i18n.reset_language_cache()
+    bundled_path = i18n._locales_dir() / "de.yaml"
+    parsed = []
+    real_parse = i18n_layers.parse_locale_file
+
+    def _counting_parse(path):
+        if path == bundled_path:
+            parsed.append(path)
+        return real_parse(path)
+
+    monkeypatch.setattr(i18n_layers, "parse_locale_file", _counting_parse)
+
+    assert i18n.t(_KEY, lang="de") == "Nur A"
+    token = set_hermes_home_override(home_b)
+    try:
+        assert i18n.t(_KEY, lang="de") != "Nur A"
+    finally:
+        reset_hermes_home_override(token)
+    assert i18n.t(_KEY, lang="de") == "Nur A"
+
+    assert len(parsed) == 1
+
+
+def test_concurrent_first_loads_share_one_bundled_parse(tmp_path, monkeypatch, clean_layers):
+    """A multiplexed gateway starts its profiles together, so the first misses for one bundled file overlap:
+    one of them parses it and the rest wait for that result."""
+    bundled_path = i18n._locales_dir() / "de.yaml"
+    real_parse = i18n_layers.parse_locale_file
+    expected = real_parse(bundled_path)[_KEY]
+    homes = [str(tmp_path / f"home{n}") for n in range(4)]
+    start = threading.Barrier(len(homes))
+    parsed, second_parse = [], threading.Event()
+    loaded: dict[str, str] = {}
+
+    def _slow_counting_parse(path):
+        if path == bundled_path:
+            parsed.append(path)
+            if len(parsed) > 1:
+                second_parse.set()
+            second_parse.wait(timeout=0.5)  # stay in the parse long enough for the other threads to miss too
+        return real_parse(path)
+
+    monkeypatch.setattr(i18n_layers, "parse_locale_file", _slow_counting_parse)
+
+    def _first_load(home):
+        start.wait(timeout=30)
+        loaded[home] = i18n._load_catalog("de", home)[_KEY]
+
+    threads = [threading.Thread(target=_first_load, args=(home,), daemon=True) for home in homes]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert loaded == dict.fromkeys(homes, expected)
+    assert len(parsed) == 1
 
 
 # ── plugin packs through the real loader ──────────────────────────────────────────────────────
