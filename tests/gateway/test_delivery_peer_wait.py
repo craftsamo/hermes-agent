@@ -140,6 +140,7 @@ def test_a_refused_cron_text_waits_for_the_peer_and_settles_its_run(gateway, mon
         asyncio.run_coroutine_threadsafe(gateway.redeliver_after_peer_wrote("a", "hi"), loop).result(60)
         assert len(gateway.shown) == 2 * held
         assert all(chat == "a" and text.startswith(dl.PEER_WAIT_MARKER) and "the report" in text for chat, text in gateway.shown)
+        assert not any(dl.WRITTEN_AT_PREFIX in text for _, text in gateway.shown)  # a held text is not dated
         assert not held or [executions.get_execution(run)["delivery_outcome"] for run in runs] == ["delivered"] * 2
     finally:
         loop.call_soon_threadsafe(loop.stop)

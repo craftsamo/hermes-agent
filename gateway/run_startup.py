@@ -478,7 +478,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         # No early return on an empty claim: the boot sweep may have ADOPTED flood-refused rows that are
         # not due yet, and those still need their timer armed below.
         try:
-            from gateway.delivery_ledger import RECOVERED_MARKER, mark_refused
+            from gateway.delivery_ledger import RECOVERED_MARKER, mark_refused, recovery_prefix
         except Exception:
             logger.debug("delivery ledger import failed", exc_info=True)
             return 0
@@ -493,7 +493,9 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 continue
             content = row["content"]
             if row.get("needs_marker"):
-                content = row.get("marker", RECOVERED_MARKER) + content
+                # A held text's marker already says why it is late; only recovered copies are dated.
+                written = None if row.get("held_since") else row.get("created_at")
+                content = recovery_prefix(row.get("marker", RECOVERED_MARKER), written) + content
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             if row.get("held_since"):
                 row["last_error"] = None  # dispatched: a cancelled send may have landed, so it is not held again
